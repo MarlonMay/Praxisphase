@@ -1,0 +1,8 @@
+#python
+__pychace__/
+*.pyc
+*.pyo
+*.pyd
+
+#data
+data/MNIST/
