@@ -9,7 +9,7 @@ from util.seed import set_seed
 from util.memory import get_memory_usage
 
 
-class FLExperiment:
+class CExperiment:
     def __init__(self, config, train_dataset, test_dataset, device):
         self.config = config
         self.train_dataset = train_dataset
@@ -38,7 +38,7 @@ class FLExperiment:
 
         total_start = time.time()
         #change later for actual number of rounds
-        for round in range(10):
+        for round in range(self.config.ROUNDS):
             round_start = time.time()
 
             mem = get_memory_usage()
@@ -50,7 +50,8 @@ class FLExperiment:
                     batch_size=self.config.BATCH_SIZE,
                     shuffle=True
                 )
-                train(model, loader, optimizer, self.device)
+                for _ in range(self.config.LOCAL_EPOCHS):
+                    train(model, loader, optimizer, self.device)
 
             acc, loss = evaluate(model, test_loader, self.device)
 

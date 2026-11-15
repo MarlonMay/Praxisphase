@@ -1,6 +1,7 @@
 import torch
 from data.mnist import load_mnist
-from training.experiment import FLExperiment
+from training.experiment_central import CExperiment
+from training.experiment_fedavg import FLExperiment
 from util.plotter import FLPlotter
 import config
 
@@ -10,23 +11,37 @@ def main():
 
     train_dataset, test_dataset = load_mnist()
 
-    experiment = FLExperiment(config, train_dataset, test_dataset, device)
+    #add in run range later to train central without fl
+    cexperiment = CExperiment(config, train_dataset, test_dataset, device)
+    flexperiment = FLExperiment(config, train_dataset, test_dataset, device)
 
     plotter = FLPlotter()
     #change later for actual number of runs
-    NUM_RUNS = 3
+    NUM_RUNS = 2
 
     for run in range(NUM_RUNS):
         print(f"\n===== RUN {run+1} =====")
 
-        results = experiment.run(run)
-
+        # 🔵 CENTRAL
+        print("central")
+        c_results = cexperiment.run(run)
         plotter.add_run(
-            "Baseline",
-            results["accuracy"],
-            results["loss"],
-            results["round_time"],
-            results["memory"]
+           "Central",
+            c_results["accuracy"],
+            c_results["loss"],
+            c_results["round_time"],
+            c_results["memory"]
+        )
+
+        # 🟢 FEDAVG
+        print("fedavg")
+        fl_results = flexperiment.run(run)
+        plotter.add_run(
+            "FedAvg",
+            fl_results["accuracy"],
+            fl_results["loss"],
+            fl_results["round_time"],
+            fl_results["memory"]
         )
 
     plotter.plot_accuracy()
