@@ -33,10 +33,17 @@ def iid_partition(dataset, num_clients):
     return [Subset(dataset, idx) for idx in split]
 
 
-# Non-IID Partition (Label skew) für später wenn fl steht
-def noniid_partition(dataset, num_clients):
-    targets = np.array(dataset.targets)
-    indices = np.argsort(targets)
+def dirichlet_partition(dataset, num_clients, alpha):
+    """Partition shuffled examples into Dirichlet-sized clients without using labels."""
+    num_samples = len(dataset)
+    if not 1 <= num_clients <= num_samples:
+        raise ValueError("Dirichlet partitioning needs at least one sample per client.")
+    if not np.isfinite(alpha) or alpha <= 0:
+        raise ValueError("Dirichlet alpha must be finite and positive.")
 
-    split = np.array_split(indices, num_clients)
+    proportions = np.random.dirichlet(np.full(num_clients, alpha))
+    # Give every client one example, then allocate the remaining examples.
+    sizes = 1 + np.random.multinomial(num_samples - num_clients, proportions)
+    indices = np.random.permutation(num_samples)
+    split = np.split(indices, np.cumsum(sizes)[:-1])
     return [Subset(dataset, idx) for idx in split]

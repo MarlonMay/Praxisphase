@@ -4,7 +4,7 @@ import time
 
 from model.cnn import MNIST_CNN
 from training.train import train, evaluate
-from data.mnist import iid_partition
+from data.mnist import dirichlet_partition, iid_partition
 from util.seed import set_seed
 from util.memory import get_memory_usage
 from copy import deepcopy
@@ -21,10 +21,17 @@ class FLExperiment:
     def run(self, run_id=0):
         set_seed(self.config.SEED + run_id)
 
-        clients = [
-            client for client in iid_partition(self.train_dataset, self.config.NUM_CLIENTS)
-            if len(client) > 0
-        ]
+        partition_type = getattr(self.config, "PARTITION_TYPE", "iid")
+        if partition_type == "iid":
+            clients = iid_partition(self.train_dataset, self.config.NUM_CLIENTS)
+        elif partition_type == "dirichlet":
+            clients = dirichlet_partition(
+                self.train_dataset, self.config.NUM_CLIENTS, self.config.DIRICHLET_ALPHA
+            )
+        else:
+            raise ValueError(f"Unknown partition type: {partition_type!r}.")
+
+        clients = [client for client in clients if len(client) > 0]
         if not clients:
             raise ValueError("FedAvg needs at least one nonempty client.")
         sample_counts = [len(client) for client in clients]

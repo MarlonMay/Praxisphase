@@ -1,4 +1,6 @@
 NUM_CLIENTS = 5
+PARTITION_TYPE = "iid"  # "iid" or "dirichlet"
+DIRICHLET_ALPHA = 0.5
 ROUNDS = 5
 LOCAL_EPOCHS = 2
 BATCH_SIZE = 32
