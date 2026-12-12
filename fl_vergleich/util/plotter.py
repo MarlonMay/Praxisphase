@@ -107,7 +107,7 @@ class FLPlotter:
 
         plt.xlabel("Rounds")
         plt.ylabel("Time (s)")
-        plt.title("Training Time per Round")
+        plt.title("End-to-End Time per Round")
         plt.legend()
         plt.grid()
         plt.show()
@@ -127,8 +127,8 @@ class FLPlotter:
             plt.plot(rounds, mean, label=framework)
 
         plt.xlabel("Rounds")
-        plt.ylabel("Memory (MB)")
-        plt.title("Memory Usage over Rounds")
+        plt.ylabel("Resident memory (MiB)")
+        plt.title("Sampled Peak RAM per Round")
         plt.legend()
         plt.grid()
         plt.show()
