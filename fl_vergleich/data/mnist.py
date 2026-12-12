@@ -1,4 +1,5 @@
 import torch
+from pathlib import Path
 from torchvision import datasets, transforms
 from torch.utils.data import DataLoader, Subset
 import numpy as np
@@ -10,14 +11,14 @@ def load_mnist():
     ])
 
     train_dataset = datasets.MNIST(
-        root="./data",
+        root=Path(__file__).resolve().parent,
         train=True,
         download=True,
         transform=transform
     )
 
     test_dataset = datasets.MNIST(
-        root="./data",
+        root=Path(__file__).resolve().parent,
         train=False,
         download=True,
         transform=transform
@@ -37,13 +38,14 @@ def split_train_validation(dataset, fraction, seed):
 
 
 # IID Partition
-def iid_partition(dataset, num_clients):
-    indices = np.random.permutation(len(dataset))
+def iid_partition(dataset, num_clients, rng=None):
+    rng = np.random if rng is None else rng
+    indices = rng.permutation(len(dataset))
     split = np.array_split(indices, num_clients)
     return [Subset(dataset, idx) for idx in split]
 
 
-def dirichlet_partition(dataset, num_clients, alpha):
+def dirichlet_partition(dataset, num_clients, alpha, rng=None):
     """Partition shuffled examples into Dirichlet-sized clients without using labels."""
     num_samples = len(dataset)
     if not 1 <= num_clients <= num_samples:
@@ -51,9 +53,10 @@ def dirichlet_partition(dataset, num_clients, alpha):
     if not np.isfinite(alpha) or alpha <= 0:
         raise ValueError("Dirichlet alpha must be finite and positive.")
 
-    proportions = np.random.dirichlet(np.full(num_clients, alpha))
+    rng = np.random if rng is None else rng
+    proportions = rng.dirichlet(np.full(num_clients, alpha))
     # Give every client one example, then allocate the remaining examples.
-    sizes = 1 + np.random.multinomial(num_samples - num_clients, proportions)
-    indices = np.random.permutation(num_samples)
+    sizes = 1 + rng.multinomial(num_samples - num_clients, proportions)
+    indices = rng.permutation(num_samples)
     split = np.split(indices, np.cumsum(sizes)[:-1])
     return [Subset(dataset, idx) for idx in split]

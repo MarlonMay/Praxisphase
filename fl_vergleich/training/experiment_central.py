@@ -21,8 +21,10 @@ class CExperiment:
         self.test_dataset = test_dataset
         self.device = device
 
-    def run(self, run_id=0):
-        set_seed(self.config.SEED + run_id)
+    def run(self, run_id=0, *, seed=None):
+        if seed is None:
+            seed = self.config.SEED + run_id
+        set_seed(seed)
 
         clients = iid_partition(self.train_dataset, self.config.NUM_CLIENTS)
 
@@ -30,8 +32,7 @@ class CExperiment:
         #change later for to sdg instead of adam
         optimizer = torch.optim.Adam(
             model.parameters(),
-            lr=self.config.LEARNING_RATE
-            #momentum = config.MOMENTUM
+            lr=self.config.LEARNING_RATE, **getattr(self.config, "ADAM_OPTIONS", {})
         )
 
         test_loader = DataLoader(self.test_dataset, batch_size=self.config.BATCH_SIZE)
@@ -69,7 +70,7 @@ class CExperiment:
             accuracy_list.append(acc)
             loss_list.append(loss)
 
-            print(f"Run {run_id+1} | Round {round+1} | "
+            print(f"Seed {seed} | Round {round+1} | "
                   f"Val Acc: {acc:.4f} | Val Loss: {loss:.4f} | "
                   f"{format_round_metrics(metrics)}")
 

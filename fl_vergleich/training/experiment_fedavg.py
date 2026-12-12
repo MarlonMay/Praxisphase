@@ -1,11 +1,11 @@
 import torch
-from torch.utils.data import DataLoader
+from torch.utils.data import DataLoader, Subset
 from time import perf_counter
 
 from model.cnn import MNIST_CNN
 from training.train import train, evaluate
-from data.mnist import dirichlet_partition, iid_partition, split_train_validation
-from util.plateau import DEFAULT_THRESHOLDS, detect_plateaus, format_plateaus
+from data.experiment_inputs import client_loader, load_inputs, prepare_inputs
+from util.plateau import detect_plateaus, format_plateaus
 from util.seed import set_seed
 from util.round_metrics import RoundMetrics, collect_round_metrics, format_round_metrics
 from copy import deepcopy
@@ -15,41 +15,28 @@ from training.fedavg import fed_avg
 class FLExperiment:
     def __init__(self, config, train_dataset, test_dataset, device):
         self.config = config
-        self.train_dataset, self.validation_dataset = split_train_validation(
-            train_dataset,
-            fraction=getattr(config, "VALIDATION_FRACTION", 0.10),
-            seed=getattr(config, "VALIDATION_SEED", 42),
-        )
+        self.train_dataset = train_dataset
         self.test_dataset = test_dataset
         self.device = device
 
-    def run(self, run_id=0):
-        set_seed(self.config.SEED + run_id)
-
-        partition_type = getattr(self.config, "PARTITION_TYPE", "iid")
-        if partition_type == "iid":
-            clients = iid_partition(self.train_dataset, self.config.NUM_CLIENTS)
-        elif partition_type == "dirichlet":
-            clients = dirichlet_partition(
-                self.train_dataset, self.config.NUM_CLIENTS, self.config.DIRICHLET_ALPHA
-            )
-        else:
-            raise ValueError(f"Unknown partition type: {partition_type!r}.")
-
-        clients = [client for client in clients if len(client) > 0]
-        if not clients:
-            raise ValueError("FedAvg needs at least one nonempty client.")
-        sample_counts = [len(client) for client in clients]
-
+    def run(self, run_id=0, *, manifest=None):
+        if manifest is None:
+            seeds = getattr(self.config, "SEEDS", None)
+            seed = seeds[run_id] if seeds is not None else self.config.SEED + run_id
+            manifest = prepare_inputs(self.config, seed, self.train_dataset)
+        inputs = load_inputs(manifest, len(self.train_dataset))
+        plan = inputs.plan
+        set_seed(plan["seed"])
+        clients = [(i, Subset(self.train_dataset, ids)) for i, ids in enumerate(inputs.client_indices) if ids]
+        sample_counts = [len(subset) for _, subset in clients]
         model = MNIST_CNN().to(self.device)
-
-        # 🔍 Check: Kein globaler Optimizer vorhanden
-        if hasattr(self, "optimizer"):
-            print("❌ ERROR: Globaler Optimizer existiert!")
-
-        test_loader = DataLoader(self.test_dataset, batch_size=self.config.BATCH_SIZE)
+        model.load_state_dict(inputs.initial_state)
+        optimizer_options = plan["optimizer"].copy()
+        if optimizer_options.pop("name") != "Adam":
+            raise ValueError("This reference implements Adam.")
+        test_loader = DataLoader(self.test_dataset, batch_size=plan["batch_size"])
         validation_loader = DataLoader(
-            self.validation_dataset, batch_size=self.config.BATCH_SIZE
+            Subset(self.train_dataset, inputs.validation_indices), batch_size=plan["batch_size"]
         )
 
         accuracy_list = []
@@ -58,33 +45,16 @@ class FLExperiment:
         elapsed_times = []
 
         total_start = perf_counter()
-                #change later for actual number of rounds
-
-        for round in range(self.config.ROUNDS):
+        for round_index in range(plan["rounds"]):
             with RoundMetrics(self.device) as measurement:
-                # 🔍 Reset Check
                 client_weights = []
-                if len(client_weights) != 0:
-                    print("❌ ERROR: client_weights wurde nicht korrekt zurückgesetzt!")
-
-                for client_data in clients:
-                    # 🔍 deepcopy Check
+                for client_id, client_data in clients:
                     local_model = deepcopy(model)
-                    if id(local_model) == id(model):
-                        print("❌ ERROR: deepcopy funktioniert nicht!")
-
-                    local_optimizer = torch.optim.Adam(
-                        local_model.parameters(),
-                        lr=self.config.LEARNING_RATE
-                    )
-
-                    loader = DataLoader(
-                        client_data,
-                        batch_size=self.config.BATCH_SIZE,
-                        shuffle=True
-                    )
+                    local_optimizer = torch.optim.Adam(local_model.parameters(), **optimizer_options)
                     with measurement.phase("train_time"):
-                        for _ in range(self.config.LOCAL_EPOCHS):
+                        for epoch in range(plan["local_epochs"]):
+                            loader = client_loader(client_data, plan["batch_size"], plan["seed"],
+                                                   round_index, client_id, epoch)
                             train(local_model, loader, local_optimizer, self.device)
 
                     client_weights.append(local_model.state_dict())
@@ -102,13 +72,13 @@ class FLExperiment:
             accuracy_list.append(acc)
             loss_list.append(loss)
 
-            print(f"Run {run_id+1} | Round {round+1} | "
+            print(f"Seed {plan['seed']} | Round {round_index+1} | "
                   f"Val Acc: {acc:.4f} | Val Loss: {loss:.4f} | "
                   f"{format_round_metrics(metrics)}")
 
         total_time = perf_counter() - total_start
         plateaus = detect_plateaus(
-            loss_list, elapsed_times, getattr(self.config, "PLATEAU_THRESHOLDS", DEFAULT_THRESHOLDS)
+            loss_list, elapsed_times, plan["plateau_thresholds"]
         )
         test_accuracy, test_loss = evaluate(model, test_loader, self.device)
         print(format_plateaus(plateaus))

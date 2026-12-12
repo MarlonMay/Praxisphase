@@ -8,3 +8,4 @@ __pychace__/
 data/MNIST/
 # Framework virtual environments
 .venv-*/
+/artifacts/
