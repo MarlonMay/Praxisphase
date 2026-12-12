@@ -6,12 +6,12 @@ from itertools import count
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 
-def create_run_directory(root, profile):
+def create_run_directory(root, profile, methods):
     try:
         start = datetime.now(ZoneInfo("Europe/Berlin"))
     except ZoneInfoNotFoundError:  # Windows installations without an IANA database
         start = datetime.now().astimezone()
-    name = f"{profile}-{start:%H-%M-%d-%m-%Y}"
+    name = f"{profile}-{start:%H-%M-%d-%m-%Y}-{methods}"
     for attempt in count(1):
         directory = root / (name if attempt == 1 else f"{name}-{attempt}")
         try:

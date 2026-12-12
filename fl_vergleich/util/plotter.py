@@ -1,5 +1,9 @@
+"""Draw round histories from saved measurements, independently of training."""
 import argparse
+from collections import defaultdict
+import hashlib
 import importlib.util
+from itertools import accumulate
 import json
 import os
 from pathlib import Path
@@ -7,114 +11,193 @@ import shutil
 import subprocess
 import sys
 
-import numpy as np
+from util.export_results import build_report, key, observations, summarize
+from util.html_report import title
+from util.plateau import DEFAULT_THRESHOLDS, PATIENCE, SMOOTHING_WINDOW, detect_plateaus
 
 
-# metric, y-axis, title, filename suffix, show sample SD band
-PLOTS = (
-    ("accuracy", "Accuracy", "Validation Accuracy vs Rounds", "accuracy", True),
-    ("loss", "Loss", "Validation Loss vs Rounds", "loss", True),
-    ("round_time", "Time (s)", "End-to-End Time per Round", "round_time", False),
-    ("memory", "Resident memory (MiB)", "Sampled Peak RAM per Round", "peak_ram", False),
-)
+FRAMEWORKS = ("FedAvg", "Flower", "FedML", "OpenFL", "FATE")
+METRICS = {
+    "accuracy": ("Validierungs-Accuracy", "Accuracy (%)"),
+    "loss": ("Validierungsverlust", "Verlust"),
+    "peak_ram": ("Peak-RAM pro Runde", "Residenter Speicher (MiB)"),
+    "peak_gpu": ("Peak-GPU-Speicher pro Runde", "PyTorch-Speicher der Benchmarkprozesse (MiB)"),
+    "round_time": ("Rundenzeit", "Zeit (s)"),
+    "train_time": ("Lokale Trainingszeit pro Runde", "Zeit (s)"),
+}
+FIELDS = {"peak_ram": "memory", "peak_gpu": "peak_gpu_memory"}
 
 
-class FLPlotter:
-    def __init__(self):
-        self.results = {}
-
-    def add_run(self, framework_name, accuracy_list, loss_list, round_times=None, memory=None):
-        data = self.results.setdefault(framework_name, {metric: [] for metric, *_ in PLOTS})
-        for metric, values in (("accuracy", accuracy_list), ("loss", loss_list),
-                               ("round_time", round_times), ("memory", memory)):
-            if values is not None:
-                data[metric].append(values)
-
-    def _figure(self, metric, ylabel, title, band):
-        from matplotlib import pyplot as plt
-        fig, ax = plt.subplots()
-        for framework, data in self.results.items():
-            runs = data[metric]
-            if not runs:
-                continue
-            mean = np.mean(runs, axis=0)
-            rounds = range(1, len(mean) + 1)
-            ax.plot(rounds, mean, label=framework, marker="o" if len(mean) == 1 else None)
-            if band and len(runs) > 1:
-                sd = np.std(runs, axis=0, ddof=1)
-                ax.fill_between(rounds, mean - sd, mean + sd, alpha=0.2)
-        ax.set(xlabel="Rounds", ylabel=ylabel, title=title)
-        ax.legend()
-        ax.grid()
-        return fig
-
-    def _show_metric(self, spec):
-        from matplotlib import pyplot as plt
-        metric, ylabel, title, _, band = spec
-        self._figure(metric, ylabel, title, band)
-        plt.show()
-
-    def plot_accuracy(self):
-        self._show_metric(PLOTS[0])
-
-    def plot_loss(self):
-        self._show_metric(PLOTS[1])
-
-    def plot_training_time(self):
-        self._show_metric(PLOTS[2])
-
-    def plot_memory_usage(self):
-        self._show_metric(PLOTS[3])
-
-    def save_plots(self, prefix="plot", *, show=False):
-        from matplotlib import pyplot as plt
-        figures = []
-        try:
-            for metric, ylabel, title, suffix, band in PLOTS:
-                fig = self._figure(metric, ylabel, title, band)
-                figures.append(fig)
-                fig.savefig(f"{prefix}_{suffix}.png", dpi=150, bbox_inches="tight")
-            if show:
-                plt.show()
-        finally:
-            for fig in figures:
-                plt.close(fig)
+def local_plans(report):
+    records = {row["source"]: row["record"] for row in report["raw_runs"]}
+    groups = [item for item in report["groups"] if item["sources"]]
+    plans = []
+    for item in groups:
+        group = item["group"]
+        rows = item.get("rounds")
+        if rows is None:
+            rows = summarize([observations(records[path]) for path in item["sources"]],
+                             group["config"]["ROUNDS"])["rounds"]
+        prefix = "plot"
+        if len(groups) > 1:
+            digest = hashlib.sha256(key(group).encode()).hexdigest()[:8]
+            prefix += f"_{group['method']}_{digest}"
+        plans.append((prefix, title(group), [(group["method"], rows, len(item["seeds"]))]))
+    return plans
 
 
-def export_run_plots(directory, *, show=False):
-    plotter = FLPlotter()
-    for path in sorted(directory.glob("*-seed*.json")):
-        record = json.loads(path.read_bytes())
-        if record.get("status", "complete") == "complete":
-            m = record["metrics"]
-            plotter.add_run(record["method"], m["accuracy"], m["loss"], m["round_time"], m["memory"])
-    if not plotter.results:
+def comparison_plans(report):
+    records = {row["source"]: row["record"] for row in report["raw_runs"]}
+    buckets = defaultdict(lambda: defaultdict(list))
+    for item in report["groups"]:
+        group = item["group"]
+        framework = group["method"].split("-")[0]
+        if item["status"] != "complete" or framework not in FRAMEWORKS:
+            continue
+        manifests = sorted((records[path]["seed"], records[path]["input_manifest"]) for path in item["sources"])
+        environment = {k: v for k, v in group["measurement"].items() if k != "cuda_runtime"}
+        signature = key([group["config"], group["device"], group["evaluation_split"], environment, manifests])
+        buckets[signature][framework].append(item)
+    plans, notices = [], []
+    for signature, methods in sorted(buckets.items()):
+        group = next(iter(methods.values()))[0]["group"]
+        split = group["config"]["PARTITION_TYPE"]
+        if split == "dirichlet":
+            split += f"-alpha{group['config']['DIRICHLET_ALPHA']:g}"
+        label = f"{split} · {group['device'].upper()}"
+        missing = [method for method in FRAMEWORKS if method not in methods]
+        ambiguous = [method for method, matches in methods.items() if len(matches) > 1]
+        if missing or ambiguous:
+            notices.append(f"{label}: fehlend {', '.join(missing) or '—'}, mehrdeutig {', '.join(ambiguous) or '—'}")
+            continue
+        series = [(name, methods[name][0]["rounds"], methods[name][0]["n_valid"]) for name in FRAMEWORKS]
+        digest = hashlib.sha256(signature.encode()).hexdigest()[:8]
+        plans.append((f"vergleich_{split}_{digest}", label, series))
+    return plans, notices
+
+
+def specs(comparison):
+    if comparison:
+        return [(metric, metric, name, None) for metric, (name, _) in METRICS.items()]
+    accuracy = [("accuracy" if t == .01 else f"accuracy_{t * 100:g}pct", "accuracy",
+                 f"{METRICS['accuracy'][0]} · Plateau {t * 100:g} %", t) for t in DEFAULT_THRESHOLDS]
+    return accuracy + [(metric, metric, name, None) for metric, (name, _) in METRICS.items()
+                       if metric not in ("accuracy", "train_time")]
+
+
+def plot_links(plans, comparison):
+    return [(label, [(name, f"{prefix}_{suffix}.png") for suffix, _, name, _ in specs(comparison)])
+            for prefix, label, _ in plans]
+
+
+def draw_metric(ax, rows, field, label):
+    field = FIELDS.get(field, field)
+    scale = 100 if field == "accuracy" else 1
+    if not any(row[field]["n"] for row in rows):
+        return False
+    rounds = [row["round"] for row in rows]
+    means = [row[field]["mean"] * scale if row[field]["n"] else float("nan") for row in rows]
+    ax.plot(rounds, means, marker="o" if len(rows) == 1 else None, label=label)
+    return True
+
+
+def figure(series, metric, heading, context, threshold=None, *, comparison=False):
+    from matplotlib import pyplot as plt
+    from matplotlib.ticker import FormatStrFormatter
+    fig, ax = plt.subplots(figsize=(8, 5), layout="constrained")
+    notes = []
+    for framework, rows, n in series:
+        label = framework if comparison else METRICS[metric][0]
+        draw_metric(ax, rows, metric, label)
+        if not comparison and metric == "round_time":
+            draw_metric(ax, rows, "train_time", "davon lokales Training")
+        if threshold is not None:
+            losses = [row["loss"]["mean"] for row in rows]
+            elapsed = list(accumulate(row["round_time"]["mean"] for row in rows))
+            event = detect_plateaus(losses, elapsed, [threshold])[threshold]
+            confirmed = event["round"]
+            if confirmed is not None:
+                start = confirmed - PATIENCE + 1
+                ax.axvline(start, color="red", label=f"Plateau beginnt (Runde {start})")
+                end = event["recovery_round"]
+                if end is not None:
+                    ax.axvline(end, color="red", linestyle="--", label=f"Plateau endet (Runde {end})")
+            criterion = f"{SMOOTHING_WINDOW}-Runden-Mittel des Verlusts · {PATIENCE} Runden Geduld"
+            notes.append(f"Kein bestätigtes Plateau · {criterion}" if confirmed is None else criterion)
+    rounds = len(series[0][1])
+    margin = min(.25, max(.05, rounds * .01))
+    ax.set_xlim(1 - margin, rounds + margin)
+    ax.set_xticks(range(1, rounds + 1))
+    ax.yaxis.set_major_formatter(FormatStrFormatter("%.2f"))
+    ax.set(xlabel="Runde", ylabel=METRICS[metric][1], title=heading + "\n" + context)
+    ax.grid(False)
+    if ax.get_legend_handles_labels()[0]:
+        ax.legend(fontsize="small")
+    else:
+        ax.text(.5, .5, "Keine GPU-Messwerte verfügbar", ha="center", transform=ax.transAxes)
+        ax.set_yticks([])
+    n = series[0][2]
+    notes.append(f"Mittelwert über {n} Seeds" if n > 1 else "Messwerte eines Seeds")
+    fig.supxlabel("\n".join(notes), fontsize=9)
+    return fig
+
+
+def render_plans(directory, plans, *, comparison=False, show=False, fallback_args=()):
+    if not plans:
         return
-
     if importlib.util.find_spec("matplotlib") is None:
-        # Some framework environments only contain the training dependencies.
-        # Render the saved JSON in an existing plotting environment on the same host.
         candidates = [[sys.base_prefix + "/python.exe"], ["py", "-3.11"]] if os.name == "nt" else [
             [str(Path.home() / "fl-benchmark-spikes/fedml/.venv-cuda/bin/python")], ["/usr/bin/python3"]]
         for command in candidates:
-            if not shutil.which(command[0]):
-                continue
-            probe = subprocess.run([*command, "-c", "import matplotlib.pyplot, numpy"], capture_output=True)
-            if probe.returncode == 0:
-                subprocess.run([*command, "-m", "util.plotter", str(directory.resolve()),
-                                *(["--show"] if show else [])], cwd=Path(__file__).resolve().parents[1], check=True)
+            if shutil.which(command[0]) and subprocess.run(
+                    [*command, "-c", "import matplotlib.pyplot, numpy"], capture_output=True).returncode == 0:
+                subprocess.run([*command, "-m", "util.plotter", *fallback_args, *(["--show"] if show else [])],
+                               cwd=Path(__file__).resolve().parents[1], check=True)
                 return
-        raise RuntimeError(f"Matplotlib is required to export plots. In an environment with Matplotlib run: "
-                           f'python -m util.plotter "{directory}"')
+        raise RuntimeError("Matplotlib fehlt. Gespeicherte Daten mit python -m util.plotter erneut auswerten.")
     if not show:
         import matplotlib
         matplotlib.use("Agg")
-    plotter.save_plots(directory / "plot", show=show)
+    from matplotlib import pyplot as plt
+    directory.mkdir(parents=True, exist_ok=True)
+    opened = []
+    try:
+        for prefix, context, series in plans:
+            for suffix, metric, heading, threshold in specs(comparison):
+                fig = figure(series, metric, heading, context, threshold, comparison=comparison)
+                opened.append(fig)
+                fig.savefig(directory / f"{prefix}_{suffix}.png", dpi=150)
+                if not show:
+                    plt.close(opened.pop())
+        if show:
+            plt.show()
+    finally:
+        for fig in opened:
+            plt.close(fig)
+
+
+def export_run_plots(directory, *, show=False):
+    report = build_report([directory], run_details=True)
+    render_plans(directory, local_plans(report), show=show, fallback_args=[str(directory.resolve())])
+
+
+def export_comparison_plots(report, report_path):
+    plans, notices = comparison_plans(report)
+    for notice in notices:
+        print("Kein vollständiger Frameworkvergleich:", notice)
+    directory = report_path.with_name(report_path.stem + "-plots")
+    render_plans(directory, plans, comparison=True, fallback_args=[str(report_path.resolve()), "--comparison"])
+    return [(label, [(name, f"{directory.name}/{path}") for name, path in files])
+            for label, files in plot_links(plans, True)]
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Export four PNG plots from a saved run.")
-    parser.add_argument("directory", type=Path)
+    parser = argparse.ArgumentParser(description="PNG-Diagramme aus gespeicherten Ergebnissen erzeugen.")
+    parser.add_argument("source", type=Path)
     parser.add_argument("--show", action="store_true")
+    parser.add_argument("--comparison", action="store_true", help="Quelle ist ein Multi-Run-JSON.")
     args = parser.parse_args()
-    export_run_plots(args.directory, show=args.show)
+    if args.comparison:
+        export_comparison_plots(json.loads(args.source.read_bytes()), args.source)
+    else:
+        export_run_plots(args.source, show=args.show)

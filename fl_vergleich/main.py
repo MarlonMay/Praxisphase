@@ -41,6 +41,7 @@ def main():
     names = {"flower": "Flower", "fedml": "FedML", "openfl": "OpenFL", "fate": "FATE"}
     external = framework in names
     compare = args.framework == "compare" or args.compare_reference
+    include_central = args.framework is None and not args.fedavg_only
     if (args.check_only or compare) and not external:
         parser.error("Choose an external framework for checking or comparison")
     if args.rounds is not None and args.rounds < 1:
@@ -73,7 +74,14 @@ def main():
     training = not (args.prepare_only or args.check_only)
     if training:
         device = torch.device(configs[0].DEVICE if torch.cuda.is_available() else "cpu")
-        run_dir = create_run_directory(ARTIFACTS / "results", args.profile)
+        run_methods = []
+        if include_central:
+            run_methods.append("Central")
+        if not external or compare:
+            run_methods.append("FedAvg")
+        if external:
+            run_methods.append(names[framework])
+        run_dir = create_run_directory(ARTIFACTS / "results", args.profile, "+".join(run_methods))
         print(f"Saving results in {run_dir}", flush=True)
 
     def run_and_record(label, seed, settings, execute, manifest=None):
@@ -116,7 +124,7 @@ def main():
 
     try:
         for seed in configs[0].SEEDS:
-            if training and args.framework is None and not args.fedavg_only:
+            if training and include_central:
                 central = config.get_config(args.profile, split="iid", seeds=configs[0].SEEDS)
                 central.ROUNDS = configs[0].ROUNDS
                 central.DEVICE, central.PROFILE = str(device), args.profile

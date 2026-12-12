@@ -1,8 +1,10 @@
 """Summarize saved main.py results without importing the training stack."""
 
 import argparse
+import csv
 from collections import defaultdict
 from datetime import datetime, timezone
+from io import StringIO
 import json
 from pathlib import Path
 from statistics import mean, stdev
@@ -14,6 +16,7 @@ from util import html_report
 from util.run_results import FINAL, ROUND, numeric, validate_metrics
 
 ENVIRONMENT = ("gpu_model", "cuda_runtime", "gpu_memory_scope", "gpu_sample_interval_seconds")
+SUMMARY_FINAL = FINAL + ("run_peak_ram", "total_train_time", "total_aggregation_time")
 
 
 def key(value):
@@ -98,6 +101,11 @@ def observations(data):
     values = {(name, i): v for name, history in histories.items()
               for i, v in enumerate(history, 1) if numeric(v)}
     values.update({(name, None): metrics[name] for name in FINAL if numeric(metrics.get(name))})
+    for name, field, reduce in (("run_peak_ram", "memory", max), ("total_train_time", "train_time", sum),
+                                ("total_aggregation_time", "aggregation_time", sum)):
+        history = histories.get(field)
+        if history and len(history) == data["config"]["ROUNDS"] and all(map(numeric, history)):
+            values[name, None] = reduce(history)
     return values
 
 
@@ -106,7 +114,7 @@ def summarize(series, rounds):
         return stats(values.get((name, index)) for values in series)
     return {"rounds": [dict(round=i, **{name: summary(name, i) for name in ROUND})
                        for i in range(1, rounds + 1)],
-            "final": {name: summary(name, None) for name in FINAL}}
+            "final": {name: summary(name, None) for name in SUMMARY_FINAL}}
 
 
 def summarize_plateaus(config, eligible, runs):
@@ -178,9 +186,8 @@ def build_report(sources, *, run_details=False):
     for group, by_seed in grouped.items():
         descriptor = json.loads(group)
         config = descriptor["config"]
-        pilot = run_details and config.get("PROFILE") == "pilot"
         requested = expected
-        if pilot:
+        if run_details:
             requested = {seed for paths in by_seed.values() for p in paths for seed in runs[p]["config"]["SEEDS"]}
         selected = []
         for seed, paths in sorted(by_seed.items()):
@@ -200,7 +207,7 @@ def build_report(sources, *, run_details=False):
                 "seeds": seeds, "n_valid": len(seeds), "missing_seeds": sorted(requested - set(seeds))}
         if status == "complete":
             eligible.extend(selected)
-        if status == "complete" or (pilot and set(seeds) == requested):
+        if status == "complete" or (run_details and set(seeds) == requested):
             item.update(summarize([available[p] for p in selected], config["ROUNDS"]))
             item["plateaus"] = summarize_plateaus(config, selected, runs)
         groups.append(item)
@@ -247,7 +254,7 @@ def build_report(sources, *, run_details=False):
             details.append({"seed": runs[path]["seed"], "candidate": str(path), "reference": str(ref),
                             "rounds": [dict(round=i, **{k: diffs.get((k, i)) for k in ROUND})
                                        for i in range(1, rounds + 1)],
-                            "final": {k: diffs.get((k, None)) for k in FINAL}})
+                            "final": {k: diffs.get((k, None)) for k in SUMMARY_FINAL}})
         comparisons.append({"candidate": candidate, "reference": reference,
                             "same_torch_version": candidate["torch"] == reference["torch"],
                             "same_cuda_runtime": candidate["measurement"].get("cuda_runtime")
@@ -268,6 +275,24 @@ def write_export(path, content):
         temp.replace(path)
     finally:
         temp.unlink(missing_ok=True)
+
+
+def summary_csv(report):
+    buffer = StringIO(newline="")
+    writer = csv.writer(buffer, lineterminator="\n")
+    writer.writerow(("method", "split", "alpha", "device", "seeds", "metric", "unit", "mean", "sample_sd",
+                     "n", "group_settings"))
+    for item in report["groups"]:
+        group = item["group"]
+        cfg = group["config"]
+        for metric, stat in item.get("final", {}).items():
+            unit = html_report.METRICS[metric][1]
+            scale = 100 if unit == "%" else 1
+            writer.writerow((group["method"], cfg["PARTITION_TYPE"], cfg.get("DIRICHLET_ALPHA"), group["device"],
+                             " ".join(map(str, item["seeds"])), metric, unit,
+                             stat["mean"] * scale if stat["n"] else None,
+                             stat["sd"] * scale if stat["sd"] is not None else None, stat["n"], key(group)))
+    return buffer.getvalue()
 
 
 def write_run_html(directory):
@@ -300,7 +325,10 @@ def write_run_html(directory):
         parameters[-1] = f"{len(cfg['SEEDS'])}seeds"
     filename = "_".join([stamp.strftime("%Y-%m-%d_%H-%M-%SZ"), *parameters]) + ".html"
     path = directory / filename
-    write_export(path, html_report.render(report, run_title=heading))
+    from util.plotter import local_plans, plot_links
+    plots = plot_links(local_plans(report), comparison=False)
+    write_export(path.with_suffix(".csv"), summary_csv(report))
+    write_export(path, html_report.render(report, run_title=heading, plots=plots))
     return path
 
 
@@ -319,12 +347,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("sources", type=Path, nargs="+", help="Result directories or individual run files")
     outputs = parser.add_mutually_exclusive_group()
-    outputs.add_argument("--output", type=Path, help="JSON output; also writes HTML alongside it")
+    outputs.add_argument("--output", type=Path, help="JSON output with HTML, CSV and matched framework plots")
     outputs.add_argument("--example-html", type=Path, metavar="FILE", help="HTML preview from a single saved run")
     args = parser.parse_args()
     if args.example_html and (len(args.sources) != 1 or not args.sources[0].is_file()):
         parser.error("--example-html expects exactly one raw run file")
     output = args.output or Path("artifacts/exports/multi-run.json")
+    if not args.example_html and output.suffix.lower() != ".json":
+        parser.error("--output requires a .json filename")
     html = args.example_html or output.with_suffix(".html")
     if html.suffix.lower() != ".html" or (not args.example_html and html.resolve() == output.resolve()):
         parser.error("use separate .html and JSON output files")
@@ -345,14 +375,18 @@ def main():
         parser.error(str(exc))
     if not report["raw_runs"] and not report["issues"]:
         parser.error("no saved results or failure records found")
-    try:
-        page = html_report.render(report, example_group(report) if args.example_html else None)
-    except ValueError as exc:
-        parser.error(str(exc))
+    plots = []
     if not args.example_html:
+        from util.plotter import export_comparison_plots
         write_export(output, json.dumps(report, indent=2, allow_nan=False))
+        write_export(output.with_suffix(".csv"), summary_csv(report))
+        plots = export_comparison_plots(report, output)
         print(f"{len(report['raw_runs'])} runs, {len(report['groups'])} groups, "
               f"{len(report['paired_differences'])} paired groups, {len(report['issues'])} issues -> {output}")
+    try:
+        page = html_report.render(report, example_group(report) if args.example_html else None, plots=plots)
+    except ValueError as exc:
+        parser.error(str(exc))
     write_export(html, page)
     print(f"HTML -> {html}")
 

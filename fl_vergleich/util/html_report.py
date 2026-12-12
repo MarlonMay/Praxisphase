@@ -8,15 +8,18 @@ from util.run_results import ROUND
 
 MARKER = "<!doctype html>\n<!-- fl-vergleich: benchmark report -->"
 METRICS = {
-    "test_accuracy": ("Finale Testgenauigkeit", "%"), "test_loss": ("Finaler Testverlust", ""),
+    "test_accuracy": ("Finale Test-Accuracy", "%"), "test_loss": ("Finaler Testverlust", ""),
     "end_to_end_time": ("Gesamtlaufzeit", "s"), "total_time": ("Zeit der Rundenschleife", "s"),
     "run_peak_gpu_memory": ("Peak-GPU-Speicher im Lauf", "MiB"),
+    "run_peak_ram": ("Höchster gemessener Runden-Peak-RAM", "MiB"),
+    "total_train_time": ("Lokale Trainingszeit über alle Runden", "s"),
+    "total_aggregation_time": ("Aggregationszeit über alle Runden", "s"),
     "device_used_baseline_mib": ("Geräteweiter GPU-Speicher zu Beginn", "MiB"),
     "device_used_peak_mib": ("Geräteweiter Peak-GPU-Speicher", "MiB"),
     "cuda_training_steps": ("Optimizer-Schritte auf der GPU", ""),
     "cuda_training_processes": ("Trainierende GPU-Prozesse", ""),
     "cuda_processes_observed": ("Beobachtete GPU-Prozesse", ""),
-    "accuracy": ("Validierungsgenauigkeit", "%"), "loss": ("Validierungsverlust", ""),
+    "accuracy": ("Validierungs-Accuracy", "%"), "loss": ("Validierungsverlust", ""),
     "round_time": ("Rundenzeit", "s"), "train_time": ("Trainingszeit", "s"),
     "aggregation_time": ("Aggregationszeit", "s"), "evaluation_time": ("Evaluationszeit", "s"),
     "overhead_time": ("Übrige Rundenzeit", "s"), "memory": ("Peak-RAM", "MiB"),
@@ -26,6 +29,8 @@ METRICS = {
     "recovery_round": ("Erneute Verbesserung in Runde", ""),
 }
 STAT_HEADERS = ("Mittelwert über Seeds", "Standardabweichung", "Beitragende Seeds")
+PRIMARY = ("test_accuracy", "test_loss", "run_peak_ram", "run_peak_gpu_memory", "total_train_time",
+           "total_aggregation_time", "total_time", "end_to_end_time")
 CSS = """
 :root{font:16px/1.5 "Source Sans 3","Segoe UI",sans-serif;color:#172e35;background:#f1f5f4}
 *{box-sizing:border-box}body{margin:0}main{max-width:70rem;margin:auto;padding:2rem clamp(1rem,4vw,3rem) 4rem}
@@ -98,12 +103,11 @@ def measurements(item, total, paired=False):
         headers = ("Messwert", *STAT_HEADERS[1:])
     elif paired:
         headers = ("Mittlere Differenz über Seed-Paare", "Standardabweichung", "Beitragende Seed-Paare")
-    primary = ("test_accuracy", "test_loss", "end_to_end_time", "total_time", "run_peak_gpu_memory")
-    rows = [(METRICS[k][0], *stat_cells(k, stat, total, paired)) for k, stat in item["final"].items()
-            if k in primary and stat["n"]]
+    rows = [(METRICS[k][0], *stat_cells(k, item["final"][k], total, paired))
+            for k in PRIMARY if k in item["final"]]
     content = table(("Messgröße", *headers), rows)
     gpu = [(METRICS[k][0], *stat_cells(k, stat, total, paired)) for k, stat in item["final"].items()
-           if k not in primary and stat["n"]]
+           if k not in PRIMARY and stat["n"]]
     if gpu:
         content += fold("Weitere GPU-Messwerte", table(("Messgröße", *headers), gpu))
     if "plateaus" in item:
@@ -147,7 +151,7 @@ def issue_list(issues, runs):
     return fold(f"Fehlversuche und Hinweise ({len(entries)})", "<ul>" + "".join(entries) + "</ul>")
 
 
-def render(report, example=None, *, run_title=None):
+def render(report, example=None, *, run_title=None, plots=()):
     benchmark = get_config("benchmark")
     headline = "Einzelbeispiel · MNIST" if example else "Frameworkvergleich · MNIST"
     pilot = bool(run_title) and any(g["group"]["config"].get("PROFILE") == "pilot" for g in report["groups"])
@@ -163,6 +167,12 @@ def render(report, example=None, *, run_title=None):
     parts = [MARKER, f'<html lang="de"><head><meta charset="utf-8"><meta name="viewport" '
              f'content="width=device-width, initial-scale=1"><title>{h(run_title or headline)}</title><style>{CSS}</style></head>'
              f'<body><main><header><h1>{headline}</h1>{subtitle}<p>{intro}</p></header>']
+    if plots:
+        parts.append("<section><h2>Diagramme</h2>")
+        for label, files in plots:
+            parts.append("<h3>" + h(label) + "</h3><ul>" + "".join(
+                f'<li><a href="{h(path)}">{h(name)}</a></li>' for name, path in files) + "</ul>")
+        parts.append("</section>")
     groups = [example] if example else report["groups"]
     raw = {r["source"]: r["record"] for r in report["raw_runs"]}
     if not example:
@@ -189,7 +199,7 @@ def render(report, example=None, *, run_title=None):
         complete = [g for g in groups if g["status"] == "complete"]
         if complete:
             parts.append("<section><h2>Ergebnisse im Vergleich</h2>")
-            for metric in ("test_accuracy", "end_to_end_time", "run_peak_gpu_memory"):
+            for metric in PRIMARY:
                 rows = [(title(g["group"]), *stat_cells(metric, g["final"][metric], g["n_valid"]))
                         for g in complete if g["final"][metric]["n"]]
                 if rows:
