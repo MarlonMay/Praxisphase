@@ -1,0 +1,279 @@
+FedML 0.9.6 | Single-process PyTorch FedAvg
+===========================================
+
+This smoke test runs both clients and FedAvg in a single Python process.
+It uses FedAvgAPI directly so that the local example counts, loaders and
+post-aggregation model can be inspected. FedML also supplies FedMLRunner
+and YAML-driven examples for its single-process simulation backend. [1-3]
+
+Local verification on 12 December 2026
+
+Python 3.10.22, fedml 0.9.6, torch 2.4.1+cpu, torchvision 0.19.1+cpu,
+NumPy 1.26.4, setuptools 80.10.2 and sentry-sdk 1.45.1.
+Two runs used the same clients, model, batching and native FedML aggregation.
+
+  Default CPU trainer (--stock)    Max error 2.250e-3. Reference check failed.
+  Copied weight snapshots         Max error 2.98e-8. Reference check passed.
+
+FedML creates one trainer for both simulated clients. Its CPU state_dict()
+returns tensors sharing storage with that model. When the first client
+trains, it also changes the global state the second client receives.
+The controlled run deep-copies the parameters at export, so both clients
+start from identical weights. Its held-out accuracy was 4/32 (12.5%) and
+cross-entropy was 2.277817. Both runs use FedML's sample-weighted _aggregate.
+Keep stock.log and smoke.log separately when reporting this observation.
+
+Repeat the verified run on this workstation
+
+In PowerShell, run wsl -d Ubuntu. Then paste these commands into Bash.
+
+    cd ~/fl-benchmark-spikes/fedml
+    source .venv/bin/activate
+    export BENCH_REPO=/mnt/d/Hochschule/Praxisphase/fl_vergleich
+    export PYTHONPATH="$PWD:$BENCH_REPO"
+    export CUDA_VISIBLE_DEVICES="" OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
+    export WANDB_MODE=disabled
+    set -o pipefail
+    python smoke.py 2>&1 | tee smoke.log
+
+The environment, fixture and scripts already exist here. The following
+sections reproduce them on a fresh setup. Each run refreshes smoke.log.
+
+Installation and import check
+
+In PowerShell, wsl --list --verbose should show Ubuntu using WSL version 2.
+On a new Windows machine, install Ubuntu with wsl --install -d Ubuntu,
+complete the Ubuntu user setup, and reopen PowerShell if prompted.
+Start Ubuntu from PowerShell with wsl -d Ubuntu. The remaining commands
+are Bash commands in Ubuntu. This workstation has Ubuntu 24.04 under WSL2.
+The Linux environments and run logs live under ~/fl-benchmark-spikes.
+The Windows repository is mounted at /mnt/d/Hochschule/Praxisphase/fl_vergleich.
+Keep the existing Windows virtual environments available for the reference.
+
+Set up the user-local installer once on x86_64 Linux. An existing uv on PATH
+can also be used. The recorded installer version for this procedure is 0.13.15.
+
+    mkdir -p ~/fl-benchmark-spikes/tools
+    cd ~/fl-benchmark-spikes/tools
+    curl -fL -o uv.tar.gz https://github.com/astral-sh/uv/releases/download/0.13.15/uv-x86_64-unknown-linux-gnu.tar.gz
+    tar -xzf uv.tar.gz
+    export UV="$HOME/fl-benchmark-spikes/tools/uv-x86_64-unknown-linux-gnu/uv"
+    "$UV" --version
+
+    "$UV" python install 3.10.22
+    mkdir -p ~/fl-benchmark-spikes/fedml
+    cd ~/fl-benchmark-spikes/fedml
+    "$UV" venv --python 3.10.22 .venv
+    source .venv/bin/activate
+    "$UV" pip install --python .venv/bin/python --torch-backend=cpu "fedml==0.9.6" torch==2.4.1 torchvision==0.19.1 "numpy<2" psutil
+    "$UV" pip install --python .venv/bin/python "setuptools<81" "sentry-sdk<2"
+    python -c "import fedml; from importlib.metadata import version; print(version('fedml'))"
+
+    "$UV" pip check --python .venv/bin/python
+    "$UV" pip freeze --python .venv/bin/python > resolved-packages.txt
+
+The package check passed in this environment. resolved-packages.txt records
+the complete installed package list in the framework directory.
+
+Prepare the smoke scripts and the MNIST data
+
+With the environment active in ~/fl-benchmark-spikes/fedml, this Bash block
+extracts the tested Python files printed below directly from this guide.
+It writes smoke_data.py and smoke.py into the current directory.
+
+    export BENCH_REPO=/mnt/d/Hochschule/Praxisphase/fl_vergleich
+    export PYTHONPATH="$PWD:$BENCH_REPO"
+    export CUDA_VISIBLE_DEVICES="" OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
+    python - "$BENCH_REPO/docs/frameworks/fedml.txt" <<'PY'
+from pathlib import Path
+import re
+import sys
+guide = Path(sys.argv[1]).read_text(encoding="utf-8")
+for name, source in re.findall(r"^--- ([\w.]+\.py) ---\n(.*?)^--- end \1 ---$", guide, re.M | re.S):
+    Path(name).write_text(source, encoding="utf-8")
+PY
+
+The project already contains the MNIST training files under data/MNIST/raw.
+On a new checkout missing them, fetch MNIST into the repository first.
+
+    python -c "import os; from torchvision.datasets import MNIST; MNIST(os.path.join(os.environ['BENCH_REPO'], 'data'), train=True, download=True)"
+
+All four runs read ~/fl-benchmark-spikes/mnist-one-round.pt. The recorded
+fixture was generated once with torch 2.4.1+cpu and torchvision 0.19.1+cpu
+in the OpenFL environment. For a new comparison, generate the fixture once
+and reuse that same file across frameworks. smoke_data.py keeps an existing
+fixture. The SHA-256 of the file used for the results in this guide was
+dd5a8aca4fcc098714b71a5001ee678dc0a1f27404e8010cd09130d89c184155.
+
+    python smoke_data.py
+    sha256sum ~/fl-benchmark-spikes/mnist-one-round.pt
+
+The fixture includes 8 examples for client 0, 24 for client 1, 32 held-out
+validation examples, the sampled indices and the starting CNN weights.
+Each client makes one CPU Adam step. The expected global weights come from
+training/fedavg.py with sample counts [8, 24]. A result passes when every
+parameter matches at absolute tolerance 1e-5 and relative tolerance 1e-4.
+
+--- smoke_data.py ---
+from pathlib import Path
+from copy import deepcopy
+import torch
+from torch.utils.data import DataLoader, TensorDataset
+from torchvision.datasets import MNIST
+from torchvision.transforms import Compose, Normalize, ToTensor
+from model.cnn import MNIST_CNN
+from training.fedavg import fed_avg
+from training.train import train, evaluate
+
+BASE = Path.home() / "fl-benchmark-spikes"
+REPO = Path("/mnt/d/Hochschule/Praxisphase/fl_vergleich")
+FIXTURE = BASE / "mnist-one-round.pt"
+
+def prepare():
+    if FIXTURE.exists():
+        return
+    torch.manual_seed(42)
+    torch.set_num_threads(1)
+    data = MNIST(REPO / "data", train=True, download=False,
+                 transform=Compose([ToTensor(), Normalize((0.1307,), (0.3081,))]))
+    # Preserve the project's fixed validation holdout for this small check.
+    from data.mnist import split_train_validation
+    training, validation = split_train_validation(data, 0.10, 42)
+    train_ids = torch.as_tensor(training.indices[:32]).clone()
+    val_ids = torch.as_tensor(validation.indices[:32]).clone()
+    def batch(indices):
+        items = [data[int(i)] for i in indices]
+        return torch.stack([x for x, _ in items]), torch.tensor([y for _, y in items])
+    clients = [batch(train_ids[:8]), batch(train_ids[8:])]
+    initial = MNIST_CNN()
+    updates = []
+    for x, y in clients:
+        local = deepcopy(initial)
+        opt = torch.optim.Adam(local.parameters(), lr=0.001)
+        train(local, DataLoader(TensorDataset(x, y), batch_size=32), opt, "cpu")
+        updates.append(local.state_dict())
+    ref = fed_avg(updates, [8, 24])
+    torch.save(dict(initial=initial.state_dict(), clients=clients, local=updates,
+                    expected=ref, validation=batch(val_ids), train_ids=train_ids,
+                    validation_ids=val_ids), FIXTURE)
+
+def load():
+    torch.set_num_threads(1)
+    return torch.load(FIXTURE, map_location="cpu", weights_only=True)
+
+def check(state):
+    data = load()
+    assert state.keys() == data["expected"].keys()
+    diffs = [(state[k].cpu() - v).abs().max().item() for k, v in data["expected"].items()]
+    print("Largest absolute difference from reference:", max(diffs), flush=True)
+    for k, value in data["expected"].items():
+        torch.testing.assert_close(state[k].cpu(), value, atol=1e-5, rtol=1e-4)
+    model = MNIST_CNN()
+    model.load_state_dict(state)
+    loader = DataLoader(TensorDataset(*data["validation"]), batch_size=32)
+    print("Held-out smoke accuracy and loss:", evaluate(model, loader, "cpu"))
+    print("PASS: sample-weighted reference comparison")
+
+if __name__ == "__main__":
+    prepare()
+    print(FIXTURE)
+--- end smoke_data.py ---
+
+Run one global round
+
+From the framework directory, after extracting the scripts and preparing
+the fixture, run the launcher.
+
+    set -o pipefail
+
+    export WANDB_MODE=disabled
+    python smoke.py 2>&1 | tee smoke.log
+
+To reproduce the stock CPU finding, run this separately. The comparison
+is expected to raise AssertionError and return exit code 1. This saves
+stock-global.pt and preserves the successful controlled run in smoke.log.
+
+    python smoke.py --stock 2>&1 | tee stock.log
+
+When calling FedAvgAPI directly, set MLOpsStore.mlops_args to the same args
+object with using_mlops=False. The first attempt omitted this assignment
+and timed out during MQTT setup. The benchmark runs locally with it set.
+
+The dataset argument includes global counts, global loaders, client counts,
+client loaders and the number of classes. The two client IDs are 0 and 1.
+The smoke loader passed in the evaluation slots uses held-out validation
+data. The reference check uses the final state installed by the aggregator.
+
+FedML's classification trainer creates a fresh Adam optimizer for each
+train() call and sets amsgrad=True. The reference uses Adam's default
+amsgrad=False. A single optimizer step can pass even when later updates
+diverge. Record the setting explicitly before a multi-epoch comparison.
+For a longer run use the example's config
+fields comm_round, client_num_per_round, client_num_in_total and epochs.
+The single-process backend is sp. [2-4]
+
+If the initial import fails on pkg_resources, install the setuptools pin
+above. If wandb fails in sentry_sdk.Hub, apply the Sentry pin. These errors
+were observed while importing FedML, before the first training call.
+
+--- smoke.py ---
+import argparse
+from copy import deepcopy
+from types import SimpleNamespace
+from fedml.core.mlops import MLOpsStore
+import torch
+from torch.utils.data import DataLoader, TensorDataset
+from fedml.simulation.sp.fedavg.fedavg_api import FedAvgAPI
+from model.cnn import MNIST_CNN
+from smoke_data import BASE, load, check
+
+def run(stock=False):
+    data = load()
+    model = MNIST_CNN()
+    model.load_state_dict(data["initial"])
+    local = {i: DataLoader(TensorDataset(x, y), batch_size=32)
+             for i, (x, y) in enumerate(data["clients"])}
+    counts = {i: len(loader.dataset) for i, loader in local.items()}
+    val = DataLoader(TensorDataset(*data["validation"]), batch_size=32)
+    dataset = [sum(counts.values()), len(val.dataset), None, val, counts,
+               local, {i: val for i in local}, 10]
+    args = SimpleNamespace(dataset="mnist", model="cnn", comm_round=1,
+                           client_num_in_total=2, client_num_per_round=2,
+                           client_optimizer="adam", learning_rate=0.001,
+                           weight_decay=0.0, epochs=1, batch_size=32,
+                           frequency_of_the_test=1, enable_wandb=False,
+                           using_mlops=False, is_mobile=0, federated_optimizer="FedAvg")
+    MLOpsStore.mlops_args = args
+    simulation = FedAvgAPI(args, torch.device("cpu"), dataset, model)
+    if not stock:
+        # Keep each exported CPU state independent of the shared client trainer.
+        export_state = simulation.model_trainer.get_model_params
+        simulation.model_trainer.get_model_params = lambda: deepcopy(export_state())
+    simulation.train()
+    final = simulation.model_trainer.get_model_params()
+    torch.save(final, BASE / "fedml" / ("stock-global.pt" if stock else "global.pt"))
+    check(final)
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--stock", action="store_true")
+    run(stock=parser.parse_args().stock)
+--- end smoke.py ---
+
+Interpreting the result
+
+A successful smoke test returns global CNN weights, compares every named
+tensor to the repository's sample-weighted reference, and evaluates the
+result on 32 held-out examples. Log both client counts, interpreter and
+package versions, command output, checkpoint path and maximum tensor error.
+If an update differs, compare the two client states before aggregation to
+isolate the local training step. These tiny runs measure correctness only.
+For the timed benchmark, use the fixed full validation set, exported client
+indices, all configured rounds, and the same resource boundaries.
+
+Official sources
+
+[1] https://pypi.org/project/fedml/0.9.6/
+[2] https://github.com/FedML-AI/FedML/tree/master/python/examples/federate/simulation/sp_fedavg_mnist_lr_example
+[3] https://raw.githubusercontent.com/FedML-AI/FedML/master/python/fedml/simulation/sp/fedavg/fedavg_api.py
+[4] https://raw.githubusercontent.com/FedML-AI/FedML/master/python/fedml/ml/trainer/my_model_trainer_classification.py

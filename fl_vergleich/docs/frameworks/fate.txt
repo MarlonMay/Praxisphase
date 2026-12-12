@@ -1,0 +1,257 @@
+FATE 2.2.0 | Horizontal neural network with guest, host and arbiter
+===================================================================
+
+The distribution for the local FATE runtime is pyfate. Python imports it
+as fate. This guide uses the standalone multiprocess launcher. The guest
+and host each train a model on their own rows. The arbiter coordinates
+aggregation. This deployment needs one machine and three local roles. [1-3]
+
+Local verification on 12 December 2026
+
+Python 3.10.22, pyfate 2.2.0, torch 2.14.1+cpu, torchvision 0.29.2+cpu.
+The guest, host and arbiter completed one local launch. guest-global.pt and
+host-global.pt each passed the tensor comparison. Both had maximum absolute
+error 2.49e-6, held-out accuracy 4/32 (12.5%) and cross-entropy 2.277817.
+
+Repeat the verified run on this workstation
+
+In PowerShell, run wsl -d Ubuntu. Then paste these commands into Bash.
+
+    cd ~/fl-benchmark-spikes/fate
+    source .venv/bin/activate
+    export BENCH_REPO=/mnt/d/Hochschule/Praxisphase/fl_vergleich
+    export PYTHONPATH="$PWD:$BENCH_REPO"
+    export CUDA_VISIBLE_DEVICES="" OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
+    set -o pipefail
+    python smoke.py --parties guest:9999 host:10000 arbiter:10000 --log_level INFO 2>&1 | tee smoke.log
+
+The environment, fixture and scripts already exist here. The following
+sections reproduce them on a fresh setup. Each run refreshes smoke.log.
+
+Installation and import check
+
+In PowerShell, wsl --list --verbose should show Ubuntu using WSL version 2.
+On a new Windows machine, install Ubuntu with wsl --install -d Ubuntu,
+complete the Ubuntu user setup, and reopen PowerShell if prompted.
+Start Ubuntu from PowerShell with wsl -d Ubuntu. The remaining commands
+are Bash commands in Ubuntu. This workstation has Ubuntu 24.04 under WSL2.
+The Linux environments and run logs live under ~/fl-benchmark-spikes.
+The Windows repository is mounted at /mnt/d/Hochschule/Praxisphase/fl_vergleich.
+Keep the existing Windows virtual environments available for the reference.
+
+Set up the user-local installer once on x86_64 Linux. An existing uv on PATH
+can also be used. The recorded installer version for this procedure is 0.13.15.
+
+    mkdir -p ~/fl-benchmark-spikes/tools
+    cd ~/fl-benchmark-spikes/tools
+    curl -fL -o uv.tar.gz https://github.com/astral-sh/uv/releases/download/0.13.15/uv-x86_64-unknown-linux-gnu.tar.gz
+    tar -xzf uv.tar.gz
+    export UV="$HOME/fl-benchmark-spikes/tools/uv-x86_64-unknown-linux-gnu/uv"
+    "$UV" --version
+
+FATE built mmh3==3.0.0 from source here. Install the compiler in Ubuntu
+if g++ --version reports that it is missing.
+
+    sudo apt-get update
+    sudo apt-get install -y --no-install-recommends g++
+
+    "$UV" python install 3.10.22
+    mkdir -p ~/fl-benchmark-spikes/fate
+    cd ~/fl-benchmark-spikes/fate
+    "$UV" venv --python 3.10.22 .venv
+    source .venv/bin/activate
+    "$UV" pip install --python .venv/bin/python --torch-backend=cpu "pyfate==2.2.0" torch==2.14.1 torchvision==0.29.2 psutil
+    python -c "from fate.ml.nn.homo.fedavg import FedAVGClient, FedAVGServer; from importlib.metadata import version; print(version('pyfate'))"
+
+    "$UV" pip check --python .venv/bin/python
+    "$UV" pip freeze --python .venv/bin/python > resolved-packages.txt
+
+The package check passed in this environment. resolved-packages.txt records
+the complete installed package list in the framework directory.
+
+Prepare the smoke scripts and the MNIST data
+
+With the environment active in ~/fl-benchmark-spikes/fate, this Bash block
+extracts the tested Python files printed below directly from this guide.
+It writes smoke_data.py and smoke.py into the current directory.
+
+    export BENCH_REPO=/mnt/d/Hochschule/Praxisphase/fl_vergleich
+    export PYTHONPATH="$PWD:$BENCH_REPO"
+    export CUDA_VISIBLE_DEVICES="" OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
+    python - "$BENCH_REPO/docs/frameworks/fate.txt" <<'PY'
+from pathlib import Path
+import re
+import sys
+guide = Path(sys.argv[1]).read_text(encoding="utf-8")
+for name, source in re.findall(r"^--- ([\w.]+\.py) ---\n(.*?)^--- end \1 ---$", guide, re.M | re.S):
+    Path(name).write_text(source, encoding="utf-8")
+PY
+
+The project already contains the MNIST training files under data/MNIST/raw.
+On a new checkout missing them, fetch MNIST into the repository first.
+
+    python -c "import os; from torchvision.datasets import MNIST; MNIST(os.path.join(os.environ['BENCH_REPO'], 'data'), train=True, download=True)"
+
+All four runs read ~/fl-benchmark-spikes/mnist-one-round.pt. The recorded
+fixture was generated once with torch 2.4.1+cpu and torchvision 0.19.1+cpu
+in the OpenFL environment. For a new comparison, generate the fixture once
+and reuse that same file across frameworks. smoke_data.py keeps an existing
+fixture. The SHA-256 of the file used for the results in this guide was
+dd5a8aca4fcc098714b71a5001ee678dc0a1f27404e8010cd09130d89c184155.
+
+    python smoke_data.py
+    sha256sum ~/fl-benchmark-spikes/mnist-one-round.pt
+
+The fixture includes 8 examples for client 0, 24 for client 1, 32 held-out
+validation examples, the sampled indices and the starting CNN weights.
+Each client makes one CPU Adam step. The expected global weights come from
+training/fedavg.py with sample counts [8, 24]. A result passes when every
+parameter matches at absolute tolerance 1e-5 and relative tolerance 1e-4.
+
+--- smoke_data.py ---
+from pathlib import Path
+from copy import deepcopy
+import torch
+from torch.utils.data import DataLoader, TensorDataset
+from torchvision.datasets import MNIST
+from torchvision.transforms import Compose, Normalize, ToTensor
+from model.cnn import MNIST_CNN
+from training.fedavg import fed_avg
+from training.train import train, evaluate
+
+BASE = Path.home() / "fl-benchmark-spikes"
+REPO = Path("/mnt/d/Hochschule/Praxisphase/fl_vergleich")
+FIXTURE = BASE / "mnist-one-round.pt"
+
+def prepare():
+    if FIXTURE.exists():
+        return
+    torch.manual_seed(42)
+    torch.set_num_threads(1)
+    data = MNIST(REPO / "data", train=True, download=False,
+                 transform=Compose([ToTensor(), Normalize((0.1307,), (0.3081,))]))
+    # Preserve the project's fixed validation holdout for this small check.
+    from data.mnist import split_train_validation
+    training, validation = split_train_validation(data, 0.10, 42)
+    train_ids = torch.as_tensor(training.indices[:32]).clone()
+    val_ids = torch.as_tensor(validation.indices[:32]).clone()
+    def batch(indices):
+        items = [data[int(i)] for i in indices]
+        return torch.stack([x for x, _ in items]), torch.tensor([y for _, y in items])
+    clients = [batch(train_ids[:8]), batch(train_ids[8:])]
+    initial = MNIST_CNN()
+    updates = []
+    for x, y in clients:
+        local = deepcopy(initial)
+        opt = torch.optim.Adam(local.parameters(), lr=0.001)
+        train(local, DataLoader(TensorDataset(x, y), batch_size=32), opt, "cpu")
+        updates.append(local.state_dict())
+    ref = fed_avg(updates, [8, 24])
+    torch.save(dict(initial=initial.state_dict(), clients=clients, local=updates,
+                    expected=ref, validation=batch(val_ids), train_ids=train_ids,
+                    validation_ids=val_ids), FIXTURE)
+
+def load():
+    torch.set_num_threads(1)
+    return torch.load(FIXTURE, map_location="cpu", weights_only=True)
+
+def check(state):
+    data = load()
+    assert state.keys() == data["expected"].keys()
+    diffs = [(state[k].cpu() - v).abs().max().item() for k, v in data["expected"].items()]
+    print("Largest absolute difference from reference:", max(diffs), flush=True)
+    for k, value in data["expected"].items():
+        torch.testing.assert_close(state[k].cpu(), value, atol=1e-5, rtol=1e-4)
+    model = MNIST_CNN()
+    model.load_state_dict(state)
+    loader = DataLoader(TensorDataset(*data["validation"]), batch_size=32)
+    print("Held-out smoke accuracy and loss:", evaluate(model, loader, "cpu"))
+    print("PASS: sample-weighted reference comparison")
+
+if __name__ == "__main__":
+    prepare()
+    print(FIXTURE)
+--- end smoke_data.py ---
+
+Run one global round
+
+From the framework directory, after extracting the scripts and preparing
+the fixture, run the launcher.
+
+    set -o pipefail
+
+    python smoke.py --parties guest:9999 host:10000 arbiter:10000 --log_level INFO 2>&1 | tee smoke.log
+
+The host and arbiter share a party ID in this local example and have
+distinct roles. aggregate_strategy="epoch" with aggregate_freq=1 and one
+training epoch schedules one aggregation. The two data-holding processes
+save guest-global.pt and host-global.pt after training. Each checks its
+post-aggregation parameters. Inspect both results as well as the launcher
+exit status. Two PASS messages are expected. [2-4]
+
+If the install reports that c++ is missing while building mmh3==3.0.0,
+install g++ in Ubuntu and repeat the same uv pip install command. If one
+party waits for another, inspect the first exception in the combined log
+and verify all three roles use the same launch invocation. For 20 rounds,
+check optimizer lifetime, gradient clipping, scheduling and aggregation
+frequency before comparing results with the reference.
+
+--- smoke.py ---
+import torch
+from torch.utils.data import TensorDataset
+from fate.arch.launchers.multiprocess_launcher import launch
+from fate.ml.nn.homo.fedavg import FedAVGArguments, FedAVGClient, FedAVGServer, TrainingArguments
+from model.cnn import MNIST_CNN
+from smoke_data import BASE, load, check
+
+def run(ctx):
+    if ctx.is_on_arbiter:
+        FedAVGServer(ctx).train()
+        return
+    party = "guest" if ctx.is_on_guest else "host"
+    data = load()
+    x, y = data["clients"][0 if ctx.is_on_guest else 1]
+    model = MNIST_CNN()
+    model.load_state_dict(data["initial"])
+    args = TrainingArguments(output_dir=str(BASE / "fate" / party),
+                             num_train_epochs=1, per_device_train_batch_size=32,
+                             max_grad_norm=0.0, lr_scheduler_type="constant",
+                             save_strategy="no", report_to=[], seed=42)
+    client = FedAVGClient(ctx=ctx, model=model, train_set=TensorDataset(x, y),
+                          loss_fn=torch.nn.CrossEntropyLoss(),
+                          optimizer=torch.optim.Adam(model.parameters(), lr=0.001),
+                          training_args=args,
+                          fed_args=FedAVGArguments(aggregate_strategy="epoch", aggregate_freq=1))
+    client.train()
+    torch.save(model.state_dict(), BASE / "fate" / (party + "-global.pt"))
+    check(model.state_dict())
+
+if __name__ == "__main__":
+    launch(run)
+--- end smoke.py ---
+
+Interpreting the result
+
+A successful smoke test returns global CNN weights, compares every named
+tensor to the repository's sample-weighted reference, and evaluates the
+result on 32 held-out examples. Log both client counts, interpreter and
+package versions, command output, checkpoint path and maximum tensor error.
+If an update differs, compare the two client states before aggregation to
+isolate the local training step. These tiny runs measure correctness only.
+For the timed benchmark, use the fixed full validation set, exported client
+indices, all configured rounds, and the same resource boundaries.
+
+To extend the run, map each data-holding party to its exported indices.
+For ten local epochs per aggregation, configure the epoch-based aggregation
+interval and total training epochs together. Inspect the arbiter log and
+confirm 20 completed aggregations. The smoke test exercises one step per
+party. Validate optimizer reset and scheduler behavior across two rounds
+before timing a longer run.
+
+Official sources
+
+[1] https://github.com/FederatedAI/FATE/blob/v2.2.0/deploy/standalone-deploy/README.md
+[2] https://github.com/FederatedAI/FATE/blob/master/doc/2.0/fate/ml/homo_nn_tutorial.md
+[3] https://github.com/FederatedAI/FATE/blob/master/doc/2.0/fate/ml/run_launchers.md
+[4] https://raw.githubusercontent.com/FederatedAI/FATE/master/python/fate/ml/nn/homo/fedavg.py
+[5] https://pypi.org/project/pyfate/2.2.0/

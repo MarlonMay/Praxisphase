@@ -1,0 +1,356 @@
+OpenFL 1.9 | TaskRunner, aggregator and two collaborators
+=========================================================
+
+This is the Open Federated Learning Python package, distributed as openfl.
+The TaskRunner workspace contains the plan, participant configuration and
+model checkpoints. The selected upstream release is 1.9. The maintainers
+describe development as discontinued and archiving as planned. [1-3]
+
+Local verification on 12 December 2026
+
+Python 3.10.22, openfl 1.9, torch 2.4.1+cpu, torchvision 0.19.1+cpu,
+pip 24.3.1 and setuptools 80.10.2. The aggregator, Alice and Bob completed
+one round. The persisted post-training weights matched the reference with
+maximum absolute error 2.98e-8. Held-out accuracy was 4/32 (12.5%) and
+cross-entropy was 2.277817. The verified run saved run-36sm828g/global.pt.
+
+Checkpoint selection matters in this template. Exporting save/last.pbuf
+after a single round reproduced the initial weights exactly, with a
+1.000e-3 difference from the expected update. The database also stores the
+weights prepared for the next round. Those are the post-training aggregate
+used by this guide.
+
+Repeat the verified run on this workstation
+
+In PowerShell, run wsl -d Ubuntu. Then paste these commands into Bash.
+
+    cd ~/fl-benchmark-spikes/openfl
+    source .venv/bin/activate
+    export BENCH_REPO=/mnt/d/Hochschule/Praxisphase/fl_vergleich
+    export PYTHONPATH="$PWD:$BENCH_REPO:$(dirname "$BENCH_REPO")"
+    export CUDA_VISIBLE_DEVICES="" OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
+    set -o pipefail
+    python smoke.py 2>&1 | tee smoke.log
+
+The environment, fixture and scripts already exist here. The following
+sections reproduce them on a fresh setup. Each run refreshes smoke.log.
+
+Installation and import check
+
+In PowerShell, wsl --list --verbose should show Ubuntu using WSL version 2.
+On a new Windows machine, install Ubuntu with wsl --install -d Ubuntu,
+complete the Ubuntu user setup, and reopen PowerShell if prompted.
+Start Ubuntu from PowerShell with wsl -d Ubuntu. The remaining commands
+are Bash commands in Ubuntu. This workstation has Ubuntu 24.04 under WSL2.
+The Linux environments and run logs live under ~/fl-benchmark-spikes.
+The Windows repository is mounted at /mnt/d/Hochschule/Praxisphase/fl_vergleich.
+Keep the existing Windows virtual environments available for the reference.
+
+Set up the user-local installer once on x86_64 Linux. An existing uv on PATH
+can also be used. The recorded installer version for this procedure is 0.13.15.
+
+    mkdir -p ~/fl-benchmark-spikes/tools
+    cd ~/fl-benchmark-spikes/tools
+    curl -fL -o uv.tar.gz https://github.com/astral-sh/uv/releases/download/0.13.15/uv-x86_64-unknown-linux-gnu.tar.gz
+    tar -xzf uv.tar.gz
+    export UV="$HOME/fl-benchmark-spikes/tools/uv-x86_64-unknown-linux-gnu/uv"
+    "$UV" --version
+
+    "$UV" python install 3.10.22
+    mkdir -p ~/fl-benchmark-spikes/openfl
+    cd ~/fl-benchmark-spikes/openfl
+    "$UV" venv --python 3.10.22 .venv
+    source .venv/bin/activate
+    "$UV" pip install --python .venv/bin/python --torch-backend=cpu "openfl==1.9" torch==2.4.1 torchvision==0.19.1 psutil
+    "$UV" pip install --python .venv/bin/python "pip==24.3.1" "setuptools<81"
+    fx --help
+    python -c "import openfl, torch; from importlib.metadata import version; print(version('openfl'),torch.__version__)"
+
+    "$UV" pip check --python .venv/bin/python
+    "$UV" pip freeze --python .venv/bin/python > resolved-packages.txt
+
+The package check passed in this environment. resolved-packages.txt records
+the complete installed package list in the framework directory.
+
+Prepare the smoke scripts and the MNIST data
+
+With the environment active in ~/fl-benchmark-spikes/openfl, this Bash block
+extracts the tested Python files printed below directly from this guide.
+It writes smoke_data.py, bench_tasks.py and smoke.py into the current directory.
+
+    export BENCH_REPO=/mnt/d/Hochschule/Praxisphase/fl_vergleich
+    export PYTHONPATH="$PWD:$BENCH_REPO:$(dirname "$BENCH_REPO")"
+    export CUDA_VISIBLE_DEVICES="" OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
+    python - "$BENCH_REPO/docs/frameworks/openfl.txt" <<'PY'
+from pathlib import Path
+import re
+import sys
+guide = Path(sys.argv[1]).read_text(encoding="utf-8")
+for name, source in re.findall(r"^--- ([\w.]+\.py) ---\n(.*?)^--- end \1 ---$", guide, re.M | re.S):
+    Path(name).write_text(source, encoding="utf-8")
+PY
+
+The project already contains the MNIST training files under data/MNIST/raw.
+On a new checkout missing them, fetch MNIST into the repository first.
+
+    python -c "import os; from torchvision.datasets import MNIST; MNIST(os.path.join(os.environ['BENCH_REPO'], 'data'), train=True, download=True)"
+
+All four runs read ~/fl-benchmark-spikes/mnist-one-round.pt. The recorded
+fixture was generated once with torch 2.4.1+cpu and torchvision 0.19.1+cpu
+in the OpenFL environment. For a new comparison, generate the fixture once
+and reuse that same file across frameworks. smoke_data.py keeps an existing
+fixture. The SHA-256 of the file used for the results in this guide was
+dd5a8aca4fcc098714b71a5001ee678dc0a1f27404e8010cd09130d89c184155.
+
+    python smoke_data.py
+    sha256sum ~/fl-benchmark-spikes/mnist-one-round.pt
+
+The fixture includes 8 examples for client 0, 24 for client 1, 32 held-out
+validation examples, the sampled indices and the starting CNN weights.
+Each client makes one CPU Adam step. The expected global weights come from
+training/fedavg.py with sample counts [8, 24]. A result passes when every
+parameter matches at absolute tolerance 1e-5 and relative tolerance 1e-4.
+
+--- smoke_data.py ---
+from pathlib import Path
+from copy import deepcopy
+import torch
+from torch.utils.data import DataLoader, TensorDataset
+from torchvision.datasets import MNIST
+from torchvision.transforms import Compose, Normalize, ToTensor
+from fl_vergleich.model.cnn import MNIST_CNN
+from training.fedavg import fed_avg
+from training.train import train, evaluate
+
+BASE = Path.home() / "fl-benchmark-spikes"
+REPO = Path("/mnt/d/Hochschule/Praxisphase/fl_vergleich")
+FIXTURE = BASE / "mnist-one-round.pt"
+
+def prepare():
+    if FIXTURE.exists():
+        return
+    torch.manual_seed(42)
+    torch.set_num_threads(1)
+    data = MNIST(REPO / "data", train=True, download=False,
+                 transform=Compose([ToTensor(), Normalize((0.1307,), (0.3081,))]))
+    # Preserve the project's fixed validation holdout for this small check.
+    from data.mnist import split_train_validation
+    training, validation = split_train_validation(data, 0.10, 42)
+    train_ids = torch.as_tensor(training.indices[:32]).clone()
+    val_ids = torch.as_tensor(validation.indices[:32]).clone()
+    def batch(indices):
+        items = [data[int(i)] for i in indices]
+        return torch.stack([x for x, _ in items]), torch.tensor([y for _, y in items])
+    clients = [batch(train_ids[:8]), batch(train_ids[8:])]
+    initial = MNIST_CNN()
+    updates = []
+    for x, y in clients:
+        local = deepcopy(initial)
+        opt = torch.optim.Adam(local.parameters(), lr=0.001)
+        train(local, DataLoader(TensorDataset(x, y), batch_size=32), opt, "cpu")
+        updates.append(local.state_dict())
+    ref = fed_avg(updates, [8, 24])
+    torch.save(dict(initial=initial.state_dict(), clients=clients, local=updates,
+                    expected=ref, validation=batch(val_ids), train_ids=train_ids,
+                    validation_ids=val_ids), FIXTURE)
+
+def load():
+    torch.set_num_threads(1)
+    return torch.load(FIXTURE, map_location="cpu", weights_only=True)
+
+def check(state):
+    data = load()
+    assert state.keys() == data["expected"].keys()
+    diffs = [(state[k].cpu() - v).abs().max().item() for k, v in data["expected"].items()]
+    print("Largest absolute difference from reference:", max(diffs), flush=True)
+    for k, value in data["expected"].items():
+        torch.testing.assert_close(state[k].cpu(), value, atol=1e-5, rtol=1e-4)
+    model = MNIST_CNN()
+    model.load_state_dict(state)
+    loader = DataLoader(TensorDataset(*data["validation"]), batch_size=32)
+    print("Held-out smoke accuracy and loss:", evaluate(model, loader, "cpu"))
+    print("PASS: sample-weighted reference comparison")
+
+if __name__ == "__main__":
+    prepare()
+    print(FIXTURE)
+--- end smoke_data.py ---
+
+Run one global round
+
+From the framework directory, after extracting the scripts and preparing
+the fixture, run the launcher.
+
+    set -o pipefail
+
+    python smoke.py 2>&1 | tee smoke.log
+
+A fresh run directory holds the torch/mnist workspace, YAML plan and three
+role logs. The launcher creates local certificates for localhost and the
+two named collaborators. Its certificate setup is intended for this
+single-machine experiment. The plan selects RESET for optimizer state and
+one local epoch. The custom data loader exposes the training subset size to
+OpenFL. Training and validation use the repository's PyTorch functions.
+
+The plan enables checkpoint persistence in local_state/tensor.db. The launcher
+uses OpenFL's PersistentTensorDB to read the next-round table, selects round
+1 model tensors and removes the TaskRunner's model. prefix. It saves global.pt
+in the new run directory. The base TaskRunner's reset_opt_vars() is empty in
+this release. The adapter implements it by clearing Adam's saved state.
+
+If fx fails on pip._internal, install pip inside the active environment as
+shown above. The workspace template includes its own model.py. Importing
+fl_vergleich.model.cnn by its package path and adding the repository parent
+to PYTHONPATH lets all three role processes resolve the benchmark CNN.
+For a connection problem, check aggregator.log, alice.log and bob.log in the
+same run directory, the authorized names in plan/cols.yaml and the two shard
+IDs in plan/data.yaml. Reuse the same plan and certificates in all three
+processes of a run. [2,4]
+
+--- bench_tasks.py ---
+import numpy as np
+import torch
+from torch.utils.data import DataLoader, TensorDataset
+from openfl.federated import PyTorchDataLoader, PyTorchTaskRunner
+from openfl.utilities import Metric
+from fl_vergleich.model.cnn import MNIST_CNN
+from training.train import train, evaluate
+from smoke_data import load
+
+class Digits(PyTorchDataLoader):
+    def __init__(self, data_path=None, batch_size=32, **kwargs):
+        super().__init__(batch_size, **kwargs)
+        data = load()
+        i = 0 if data_path is None else int(data_path)
+        self.X_train, self.y_train = data["clients"][i]
+        self.X_valid, self.y_valid = data["validation"]
+
+    def get_train_loader(self, batch_size=None, **kwargs):
+        return DataLoader(TensorDataset(self.X_train, self.y_train),
+                          batch_size=batch_size or self.batch_size)
+
+    def get_valid_loader(self, batch_size=None, **kwargs):
+        return DataLoader(TensorDataset(self.X_valid, self.y_valid),
+                          batch_size=batch_size or self.batch_size)
+
+    def get_feature_shape(self):
+        return [1, 28, 28]
+
+    def get_num_classes(self):
+        return 10
+
+class Runner(PyTorchTaskRunner):
+    def __init__(self, device="cpu", **kwargs):
+        super().__init__(device=device, **kwargs)
+        self.model = MNIST_CNN()
+        self.model.load_state_dict(load()["initial"])
+        self.optimizer = torch.optim.Adam(self.model.parameters(), lr=0.001)
+
+    def reset_opt_vars(self):
+        self.optimizer.state.clear()
+
+    def forward(self, x):
+        return self.model(x)
+
+    def train_(self, train_dataloader):
+        value = train(self.model, train_dataloader, self.optimizer, "cpu")
+        return Metric(name="loss", value=np.array(value))
+
+    def validate_(self, validation_dataloader):
+        acc, _ = evaluate(self.model, validation_dataloader, "cpu")
+        return Metric(name="acc", value=np.array(acc))
+--- end bench_tasks.py ---
+
+--- smoke.py ---
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import torch
+import yaml
+from openfl.databases.persistent_db import PersistentTensorDB
+from smoke_data import BASE, check
+
+folder = BASE / "openfl"
+run_dir = Path(tempfile.mkdtemp(prefix="run-", dir=folder))
+work = run_dir / "mnist"
+def fx(*args, cwd=work):
+    subprocess.run(["fx", *args], cwd=cwd, check=True, timeout=120)
+
+fx("workspace", "create", "--prefix", str(work), "--template", "torch/mnist", cwd=run_dir)
+shutil.copy(folder / "bench_tasks.py", work / "src/bench_tasks.py")
+plan_path = work / "plan/plan.yaml"
+plan = yaml.safe_load(plan_path.read_text())
+plan["aggregator"]["settings"]["rounds_to_train"] = 1
+plan["data_loader"]["template"] = "src.bench_tasks.Digits"
+plan["data_loader"]["settings"].update(batch_size=32, collaborator_count=2)
+plan["task_runner"]["template"] = "src.bench_tasks.Runner"
+plan["collaborator"]["settings"]["opt_treatment"] = "RESET"
+plan["tasks"]["train"]["kwargs"]["epochs"] = 1
+plan_path.write_text(yaml.safe_dump(plan))
+fx("plan", "initialize", "-a", "localhost")
+fx("workspace", "certify")
+fx("aggregator", "generate-cert-request", "--fqdn", "localhost")
+fx("aggregator", "certify", "--fqdn", "localhost", "--silent")
+for index, name in enumerate(("alice", "bob")):
+    fx("collaborator", "create", "--data_path", str(index), "-n", name, "--silent")
+    fx("collaborator", "generate-cert-request", "-n", name, "--silent")
+    fx("collaborator", "certify", "--request-pkg", f"col_{name}_to_agg_cert_request.zip", "--silent")
+    fx("collaborator", "certify", "--import", f"agg_to_col_{name}_signed_cert.zip")
+
+processes = []
+try:
+    for label, args in [("aggregator", ["aggregator", "start"]),
+                        ("alice", ["collaborator", "start", "-n", "alice"]),
+                        ("bob", ["collaborator", "start", "-n", "bob"])]:
+        with (run_dir / f"{label}.log").open("w") as log:
+            processes.append(subprocess.Popen(["fx", *args], cwd=work, stdout=log,
+                                              stderr=subprocess.STDOUT))
+    for process in processes:
+        if process.wait(timeout=150):
+            raise RuntimeError(f"OpenFL role failed. Inspect {run_dir}")
+finally:
+    for process in processes:
+        if process.poll() is None:
+            process.terminate()
+            process.wait(timeout=15)
+
+db_path = work / plan["aggregator"]["settings"]["persistent_db_path"]
+if not db_path.is_file():
+    raise FileNotFoundError(db_path)
+db = PersistentTensorDB(str(db_path))
+try:
+    tensors = db.load_tensors(db.get_next_round_tensors_table_name())
+finally:
+    db.close()
+state = {key.tensor_name.removeprefix("model."): torch.from_numpy(value.copy())
+         for key, value in tensors.items() if key.round_number == 1 and key.tags == ("model",)}
+torch.save(state, run_dir / "global.pt")
+print("OpenFL run directory:", run_dir)
+check(state)
+--- end smoke.py ---
+
+Interpreting the result
+
+A successful smoke test returns global CNN weights, compares every named
+tensor to the repository's sample-weighted reference, and evaluates the
+result on 32 held-out examples. Log both client counts, interpreter and
+package versions, command output, checkpoint path and maximum tensor error.
+If an update differs, compare the two client states before aggregation to
+isolate the local training step. These tiny runs measure correctness only.
+For the timed benchmark, use the fixed full validation set, exported client
+indices, all configured rounds, and the same resource boundaries.
+
+For ten clients, generate and authorize ten collaborator identities and map
+each one to its own exported indices. Set rounds_to_train to 20 and the
+train task's epochs to 10. Read the next-round tensors for the completed
+round count when exporting the final model. Record whether all ten
+collaborator processes ran concurrently in the resource measurements.
+
+Official sources
+
+[1] https://openfl.readthedocs.io/en/v1.9/installation.html
+[2] https://openfl.readthedocs.io/en/v1.9/tutorials/taskrunner.html
+[3] https://github.com/securefederatedai/openfederatedlearning
+[4] https://openfl.readthedocs.io/en/v1.9/reference/fx.model.html
+[5] https://openfl.readthedocs.io/en/latest/about/features_index/taskrunner.html
