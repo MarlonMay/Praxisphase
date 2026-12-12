@@ -1,10 +1,9 @@
 import torch
-from torch.utils.data import DataLoader
 from time import perf_counter
 
 from model.cnn import MNIST_CNN
 from training.train import train, evaluate
-from data.mnist import iid_partition, split_train_validation
+from data.mnist import iid_partition, minibatch_loader, split_train_validation
 from util.plateau import DEFAULT_THRESHOLDS, detect_plateaus, format_plateaus
 from util.seed import set_seed
 from util.run_results import save_round
@@ -36,8 +35,8 @@ class CExperiment:
             lr=self.config.LEARNING_RATE, **getattr(self.config, "ADAM_OPTIONS", {})
         )
 
-        test_loader = DataLoader(self.test_dataset, batch_size=self.config.BATCH_SIZE)
-        validation_loader = DataLoader(
+        test_loader = minibatch_loader(self.test_dataset, batch_size=self.config.BATCH_SIZE)
+        validation_loader = minibatch_loader(
             self.validation_dataset, batch_size=self.config.BATCH_SIZE
         )
 
@@ -53,7 +52,7 @@ class CExperiment:
                 for client_data in clients:
                     if len(client_data) == 0:
                         continue
-                    loader = DataLoader(
+                    loader = minibatch_loader(
                         client_data,
                         batch_size=self.config.BATCH_SIZE,
                         shuffle=True

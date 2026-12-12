@@ -1,7 +1,8 @@
 import torch
-from torch.utils.data import DataLoader, Subset
+from torch.utils.data import Subset
 from time import perf_counter
 
+from data.mnist import minibatch_loader
 from model.cnn import MNIST_CNN
 from training.train import train, evaluate
 from data.experiment_inputs import client_loader, load_inputs, prepare_inputs
@@ -35,8 +36,8 @@ class FLExperiment:
         optimizer_options = plan["optimizer"].copy()
         if optimizer_options.pop("name") != "Adam":
             raise ValueError("This reference implements Adam.")
-        test_loader = DataLoader(self.test_dataset, batch_size=plan["batch_size"])
-        validation_loader = DataLoader(
+        test_loader = minibatch_loader(self.test_dataset, batch_size=plan["batch_size"])
+        validation_loader = minibatch_loader(
             Subset(self.train_dataset, inputs.validation_indices), batch_size=plan["batch_size"]
         )
 

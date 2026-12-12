@@ -9,9 +9,8 @@ from tempfile import NamedTemporaryFile
 
 import numpy as np
 import torch
-from torch.utils.data import DataLoader
 
-from data.mnist import dirichlet_partition, iid_partition, split_train_validation
+from data.mnist import dirichlet_partition, iid_partition, minibatch_loader, split_train_validation
 from model.cnn import MNIST_CNN
 
 
@@ -103,8 +102,6 @@ def prepare_inputs(config, seed, dataset, root=ARTIFACTS / "inputs"):
         "participation": "all_nonempty", "shuffle": "numpy-pcg64(seed,round,client,epoch); zero-based",
         "plateau_thresholds": list(getattr(config, "PLATEAU_THRESHOLDS", (0.01, 0.02, 0.05))),
     }
-    if getattr(config, "PROFILE", None) == "smoke":
-        plan["test_split"] = "official_first_32"
     plan_id = hashlib.sha256(_json_bytes(plan)).hexdigest()[:16]
     manifest = folder / f"run-{allocation}-seed{seed}-{plan_id}.json"
     plan["files"] = {key: {"path": path.name, "sha256": _digest(path)}
@@ -150,4 +147,4 @@ def load_inputs(manifest, dataset_size):
 def client_loader(subset, batch_size, seed, round_index, client_id, epoch):
     """Same zero-based client/round/epoch gives the same order in every framework."""
     rng = np.random.Generator(np.random.PCG64([seed, round_index, client_id, epoch]))
-    return DataLoader(subset, batch_size=batch_size, sampler=rng.permutation(len(subset)).tolist())
+    return minibatch_loader(subset, batch_size=batch_size, sampler=rng.permutation(len(subset)).tolist())

@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 from time import perf_counter
 
 import torch
-from torch.utils.data import DataLoader, Subset
+from torch.utils.data import Subset
 from flwr.app import ArrayRecord, ConfigRecord, Message, MetricRecord, RecordDict
 from flwr.clientapp import ClientApp
 from flwr.serverapp import ServerApp
@@ -16,7 +16,7 @@ from flwr.serverapp.strategy import FedAvg
 from flwr.simulation import run_simulation
 
 from data.experiment_inputs import client_loader, load_inputs
-from data.mnist import load_mnist
+from data.mnist import load_mnist, minibatch_loader
 from model.cnn import MNIST_CNN
 from training.train import evaluate, train
 from util.plateau import detect_plateaus
@@ -102,8 +102,8 @@ def _server_run(grid, manifest, checkpoints=None, progress=None):
     plan = inputs.plan
     counts = {i: len(inputs.client_indices[i]) for i in _participants(inputs)}
     train_set, test_set = datasets()
-    validation = DataLoader(Subset(train_set, inputs.validation_indices), batch_size=plan["batch_size"])
-    test = DataLoader(test_set, batch_size=plan["batch_size"])
+    validation = minibatch_loader(Subset(train_set, inputs.validation_indices), batch_size=plan["batch_size"])
+    test = minibatch_loader(test_set, batch_size=plan["batch_size"])
     device = os.environ.get("FL_BENCH_DEVICE", "cpu")
     model = MNIST_CNN().to(device)
     arrays = ArrayRecord(inputs.initial_state)

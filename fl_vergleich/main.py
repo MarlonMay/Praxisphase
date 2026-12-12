@@ -23,7 +23,7 @@ from util.run_results import run_attempt, write_record
 
 def main():
     parser = argparse.ArgumentParser(description="Prepare shared MNIST inputs or run a benchmark implementation.")
-    parser.add_argument("--profile", choices=("smoke", "pilot", "benchmark"), default="pilot")
+    parser.add_argument("--profile", choices=("pilot", "benchmark"), default="pilot")
     parser.add_argument("--device", choices=("cpu", "cuda"), help="Explicit training device; CUDA must be available.")
     parser.add_argument("--split", choices=("iid", "dirichlet", "both"), default=config.PARTITION_TYPE)
     parser.add_argument("--alpha", type=float, default=config.DIRICHLET_ALPHA)
@@ -59,7 +59,6 @@ def main():
         torch.set_num_threads(1)
     if args.device == "cuda" and not args.prepare_only and not torch.cuda.is_available():
         parser.error("CUDA requested but unavailable in this PyTorch environment")
-    os.environ["FL_BENCH_PROFILE"] = args.profile
     splits = ("iid", "dirichlet") if args.split == "both" else (args.split,)
     configs = [config.get_config(args.profile, split=split, alpha=args.alpha, seeds=args.seeds)
                for split in splits]

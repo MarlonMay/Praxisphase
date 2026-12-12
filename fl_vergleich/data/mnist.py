@@ -1,35 +1,47 @@
 import torch
 from pathlib import Path
-from torchvision import datasets, transforms
-from torch.utils.data import DataLoader, Subset
+from torchvision import datasets
+from torch.utils.data import BatchSampler, DataLoader, Dataset, RandomSampler, SequentialSampler, Subset
 import numpy as np
-import os
+
+class PreparedMNIST(Dataset):
+    """CPU tensors in original MNIST order, including the channel dimension."""
+
+    def __init__(self, dataset):
+        self.images = dataset.data.unsqueeze(1).to(torch.get_default_dtype())
+        self.images.div_(255).sub_(0.1307).div_(0.3081)
+        self.targets = dataset.targets
+
+    def __len__(self):
+        return len(self.targets)
+
+    def __getitem__(self, index):
+        if isinstance(index, list):
+            ids = torch.as_tensor(index, dtype=torch.long)
+            return self.images.index_select(0, ids), self.targets.index_select(0, ids)
+        return self.images[index], self.targets[index]
+
 
 def load_mnist():
-    transform = transforms.Compose([
-        transforms.ToTensor(),
-        transforms.Normalize((0.1307,), (0.3081,))
-    ])
+    root = Path(__file__).resolve().parent
+    train = PreparedMNIST(datasets.MNIST(root=root, train=True, download=True))
+    test = PreparedMNIST(datasets.MNIST(root=root, train=False, download=True))
+    return train, test
 
-    train_dataset = datasets.MNIST(
-        root=Path(__file__).resolve().parent,
-        train=True,
-        download=True,
-        transform=transform
-    )
 
-    test_dataset = datasets.MNIST(
-        root=Path(__file__).resolve().parent,
-        train=False,
-        download=True,
-        transform=transform
-    )
+def minibatch_loader(dataset, batch_size, *, sampler=None, shuffle=False):
+    base = dataset
+    while isinstance(base, Subset):
+        base = base.dataset
+    if not isinstance(base, PreparedMNIST):
+        return DataLoader(dataset, batch_size=batch_size, sampler=sampler, shuffle=shuffle)
 
-    if os.environ.get("FL_BENCH_PROFILE") == "smoke":
-        for dataset, limit in ((train_dataset, 64), (test_dataset, 32)):
-            dataset.data = dataset.data[:limit]
-            dataset.targets = dataset.targets[:limit]
-    return train_dataset, test_dataset
+    if sampler is None:
+        sampler = RandomSampler(dataset) if shuffle else SequentialSampler(dataset)
+    # Subset maps the list of batch positions back to original MNIST indices.
+    # Disable automatic collation: the dataset already returns a complete batch.
+    batches = BatchSampler(sampler, batch_size, drop_last=False)
+    return DataLoader(dataset, sampler=batches, batch_size=None)
 
 
 def split_train_validation(dataset, fraction, seed):

@@ -21,7 +21,6 @@ DEVICE = "cuda"
 
 def get_config(profile="pilot", *, split=None, alpha=None, seeds=None):
     budgets = {
-        "smoke": (2, 1, 1, (42,)),
         "pilot": (NUM_CLIENTS, ROUNDS, LOCAL_EPOCHS, SEEDS),
         "benchmark": (10, 20, 10, (42, 43, 44, 45, 46)),
     }
@@ -38,5 +37,5 @@ def get_config(profile="pilot", *, split=None, alpha=None, seeds=None):
         VALIDATION_FRACTION=VALIDATION_FRACTION, VALIDATION_SEED=VALIDATION_SEED,
         BATCH_SIZE=BATCH_SIZE, LEARNING_RATE=LEARNING_RATE,
         ADAM_OPTIONS=ADAM_OPTIONS.copy(), PLATEAU_THRESHOLDS=PLATEAU_THRESHOLDS,
-        DEVICE=DEVICE,
+        DEVICE=DEVICE, DATA_PIPELINE="mnist-prepared-tensors-v1",
     )

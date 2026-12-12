@@ -5,10 +5,10 @@ from pathlib import Path
 from time import perf_counter
 
 import torch
-from torch.utils.data import DataLoader, Subset
+from torch.utils.data import Subset
 
 from data.experiment_inputs import client_loader, load_inputs
-from data.mnist import load_mnist
+from data.mnist import load_mnist, minibatch_loader
 from model.cnn import MNIST_CNN
 from training.train import evaluate, train
 from util.plateau import detect_plateaus
@@ -38,8 +38,8 @@ class Benchmark:
             self.counts = [8, 24][:len(self.ids)]
         self.rounds = 2 if probe else self.plan["rounds"]
         batch = self.plan["batch_size"]
-        self.validation = DataLoader(Subset(train_set, inputs.validation_indices), batch_size=batch)
-        self.test = DataLoader(test_set, batch_size=batch)
+        self.validation = minibatch_loader(Subset(train_set, inputs.validation_indices), batch_size=batch)
+        self.test = minibatch_loader(test_set, batch_size=batch)
 
     def model(self):
         model = MNIST_CNN()
