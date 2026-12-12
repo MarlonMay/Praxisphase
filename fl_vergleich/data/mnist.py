@@ -3,6 +3,7 @@ from pathlib import Path
 from torchvision import datasets, transforms
 from torch.utils.data import DataLoader, Subset
 import numpy as np
+import os
 
 def load_mnist():
     transform = transforms.Compose([
@@ -24,6 +25,10 @@ def load_mnist():
         transform=transform
     )
 
+    if os.environ.get("FL_BENCH_PROFILE") == "smoke":
+        for dataset, limit in ((train_dataset, 64), (test_dataset, 32)):
+            dataset.data = dataset.data[:limit]
+            dataset.targets = dataset.targets[:limit]
     return train_dataset, test_dataset
 
 

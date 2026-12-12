@@ -1,4 +1,9 @@
+from time import perf_counter
+PROCESS_START = perf_counter()
+
 import argparse
+import os
+import sys
 import json
 from pathlib import Path
 from tempfile import mkdtemp
@@ -12,11 +17,13 @@ from data.experiment_inputs import ARTIFACTS, prepare_inputs
 from data.mnist import load_mnist
 from training.experiment_central import CExperiment
 from training.experiment_fedavg import FLExperiment
+from util.gpu_metrics import measure_run
 
 
 def main():
     parser = argparse.ArgumentParser(description="Prepare shared MNIST inputs or run a benchmark implementation.")
-    parser.add_argument("--profile", choices=("pilot", "benchmark"), default="pilot")
+    parser.add_argument("--profile", choices=("smoke", "pilot", "benchmark"), default="pilot")
+    parser.add_argument("--device", choices=("cpu", "cuda"), help="Explicit training device; CUDA must be available.")
     parser.add_argument("--split", choices=("iid", "dirichlet", "both"), default=config.PARTITION_TYPE)
     parser.add_argument("--alpha", type=float, default=config.DIRICHLET_ALPHA)
     parser.add_argument("--seeds", type=int, nargs="+", help="Override the profile's ordered seed list.")
@@ -41,17 +48,26 @@ def main():
         parser.error("--rounds must be positive")
     if external and not args.prepare_only:
         from adapters.runtime import enter_framework_environment
-        enter_framework_environment(framework)
+        enter_framework_environment(framework, args.device)
         adapter = import_module(f"adapters.{framework}")
         torch.set_num_threads(1)
+    elif args.device == "cuda" and not args.prepare_only and not torch.cuda.is_available():
+        from adapters.runtime import enter_framework_environment
+        enter_framework_environment("fedml", "cuda")
+    if args.device == "cuda":
+        torch.set_num_threads(1)
+    if args.device == "cuda" and not args.prepare_only and not torch.cuda.is_available():
+        parser.error("CUDA requested but unavailable in this PyTorch environment")
+    os.environ["FL_BENCH_PROFILE"] = args.profile
     splits = ("iid", "dirichlet") if args.split == "both" else (args.split,)
     configs = [config.get_config(args.profile, split=split, alpha=args.alpha, seeds=args.seeds)
                for split in splits]
     for settings in configs:
         if args.rounds is not None:
             settings.ROUNDS = args.rounds
-        if external:
-            settings.DEVICE = "cpu"
+        settings.PROFILE = args.profile
+        settings.DEVICE = args.device or ("cpu" if external else settings.DEVICE)
+    os.environ["FL_BENCH_DEVICE"] = "cpu" if args.check_only else configs[0].DEVICE
     if external and not args.prepare_only:
         train_dataset, test_dataset = adapter.datasets()
     else:
@@ -79,6 +95,14 @@ def main():
                   "config": vars(settings), "metrics": metrics}
         if manifest is not None:
             record["input_manifest"] = manifest.relative_to(ARTIFACTS).as_posix()
+            if device.type == "cuda":
+                plan = json.loads(manifest.read_bytes())
+                counts = json.loads((manifest.parent / plan["files"]["partition"]["path"]).read_bytes())["sample_counts"]
+                batch = plan["batch_size"]
+                expected = sum((n + batch - 1) // batch for n in counts) * plan["local_epochs"] * plan["rounds"]
+                if metrics["cuda_training_steps"] != expected:
+                    raise RuntimeError(f"CUDA measurement captured {metrics['cuda_training_steps']} "
+                                       f"optimizer steps, expected {expected}")
         if label.startswith("Flower-"):
             record["runtime"] = {"flwr": version("flwr"), "ray": version("ray"),
                                  "backend": "ray", "concurrent_clients": 1, "torch_threads": 1}
@@ -89,6 +113,10 @@ def main():
         temp = path.with_suffix(".tmp")
         temp.write_text(json.dumps(record, indent=2, allow_nan=False), encoding="utf-8")
         temp.replace(path)
+        if metrics.get("run_peak_gpu_memory") is not None:
+            print(f"{label} | end-to-end {metrics['end_to_end_time']:.3f}s | "
+                  f"sampled PyTorch peak {metrics['run_peak_gpu_memory']:.2f} MiB | "
+                  f"CUDA optimizer steps {metrics['cuda_training_steps']}", flush=True)
         if plotter is not None:
             plotter.add_run(label, metrics["accuracy"], metrics["loss"], metrics["round_time"], metrics["memory"])
 
@@ -96,7 +124,8 @@ def main():
         if training and args.framework is None and not args.fedavg_only:
             central = config.get_config(args.profile, split="iid", seeds=configs[0].SEEDS)
             central.ROUNDS = configs[0].ROUNDS
-            metrics = CExperiment(central, train_dataset, test_dataset, device).run(seed=seed)
+            central.DEVICE, central.PROFILE = str(device), args.profile
+            metrics = measure_run(device, lambda: CExperiment(central, train_dataset, test_dataset, device).run(seed=seed))
             record("Central", seed, central, metrics)
         for settings in configs:
             manifest = prepare_inputs(settings, seed, train_dataset)
@@ -110,15 +139,21 @@ def main():
                 checkpoints = run_dir / f"checkpoints-{settings.PARTITION_TYPE}-seed{seed}"
                 checkpoints.mkdir()
             if not external or compare:
-                metrics = FLExperiment(settings, train_dataset, test_dataset, device).run(
-                    manifest=manifest, checkpoints=checkpoints)
+                metrics = measure_run(device, lambda: FLExperiment(settings, train_dataset, test_dataset, device).run(
+                    manifest=manifest, checkpoints=checkpoints))
                 record(f"FedAvg-{settings.PARTITION_TYPE}", seed, settings, metrics, manifest)
             if external:
-                metrics = adapter.run(manifest, checkpoints)
+                metrics = measure_run(device, lambda: adapter.run(manifest, checkpoints))
                 record(f"{names[framework]}-{settings.PARTITION_TYPE}", seed, settings, metrics, manifest)
             if checkpoints is not None:
                 compare_checkpoints(checkpoints, settings.ROUNDS, framework)
 
+    if training:
+        (run_dir / "invocation.json").write_text(json.dumps({
+            "elapsed_seconds": perf_counter() - PROCESS_START,
+            "scope": "benchmark Python module entry through persisted run results, before plots",
+            "arguments": sys.argv[1:],
+        }, indent=2), encoding="utf-8")
     if plotter is not None:
         plotter.plot_accuracy()
         plotter.plot_loss()

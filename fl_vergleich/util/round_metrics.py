@@ -1,9 +1,10 @@
 from contextlib import contextmanager
-from time import perf_counter
+from time import monotonic_ns, perf_counter
 
 import torch
 
 from util.memory import BYTES_PER_MIB, PeakRAM
+from util.gpu_metrics import record_round, sample_allocations
 
 
 class RoundMetrics:
@@ -24,12 +25,15 @@ class RoundMetrics:
     def _timestamp(self):
         if self.device.type == "cuda":
             torch.cuda.synchronize(self.device)
+            sample_allocations()
         return perf_counter()
 
     def __enter__(self):
         if self.device.type == "cuda":
             torch.cuda.synchronize(self.device)
             torch.cuda.reset_peak_memory_stats(self.device)
+            self.gpu_start = monotonic_ns()
+            sample_allocations()
         self.ram.__enter__()
         self._start = perf_counter()
         return self
@@ -41,6 +45,8 @@ class RoundMetrics:
                 if self.device.type == "cuda":
                     peak_bytes = torch.cuda.max_memory_allocated(self.device)
                     self.peak_gpu_memory = peak_bytes / BYTES_PER_MIB
+                    sample_allocations()
+                    record_round(self.gpu_start, monotonic_ns())
         finally:
             self.ram.__exit__(exc_type, exc_value, traceback)
 

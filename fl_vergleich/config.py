@@ -21,6 +21,7 @@ DEVICE = "cuda"
 
 def get_config(profile="pilot", *, split=None, alpha=None, seeds=None):
     budgets = {
+        "smoke": (2, 1, 1, (42,)),
         "pilot": (NUM_CLIENTS, ROUNDS, LOCAL_EPOCHS, SEEDS),
         "benchmark": (10, 20, 10, (42, 43, 44, 45, 46)),
     }

@@ -18,6 +18,7 @@ from openfl.utilities import Metric
 from adapters.benchmark import Benchmark, datasets
 from adapters.roles import Roles, publish, wait_for
 from training.train import train
+from util.gpu_metrics import observe_cuda
 
 
 @lru_cache(maxsize=1)
@@ -52,7 +53,7 @@ class Digits(PyTorchDataLoader):
 
 class Runner(PyTorchTaskRunner):
     def __init__(self, device="cpu", **kwargs):
-        super().__init__(device=device, **kwargs)
+        super().__init__(device=_bench().device, **kwargs)
         self.model = _bench().model()
         self.optimizer = _bench().optimizer(self.model)
 
@@ -62,6 +63,8 @@ class Runner(PyTorchTaskRunner):
     def train_task(self, col_name, round_num, input_tensor_dict, **kwargs):
         work = Path(os.environ["FL_BENCH_WORK"])
         wait_for(work / f"go-{round_num}")
+        self.device = _bench().device
+        self.model.to(self.device)
         self.data_loader.rnd, self.data_loader.epoch = round_num, 0
         self.started = None
         result = super().train_task(col_name, round_num, input_tensor_dict, **kwargs)
@@ -75,7 +78,9 @@ class Runner(PyTorchTaskRunner):
             _bench().probe_update(self.model, self.data_loader.client, self.data_loader.rnd)
             loss = 0.0
         else:
-            loss = train(self.model, train_dataloader, self.optimizer, "cpu")
+            loss = train(self.model, train_dataloader, self.optimizer, self.device)
+        if self.device == "cuda":
+            torch.cuda.synchronize()
         self.ended = perf_counter()
         return Metric(name="loss", value=np.array(loss))
 
@@ -168,4 +173,8 @@ if __name__ == "__main__":
 
     for group in (aggregator, collaborator, plan, workspace):
         cli.add_command(group)
-    cli()
+    if sys.argv[1:3] == ["collaborator", "start"]:
+        with observe_cuda():
+            cli()
+    else:
+        cli()

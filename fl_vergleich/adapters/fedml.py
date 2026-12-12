@@ -34,7 +34,7 @@ def _execute(manifest, checkpoints, probe):
     data = [sum(bench.counts), len(bench.validation.dataset), None, bench.validation,
             dict(enumerate(bench.counts)), local, dict.fromkeys(local, bench.validation), 10]
     MLOpsStore.mlops_args = args
-    simulation = Simulation(args, torch.device("cpu"), data, bench.model())
+    simulation = Simulation(args, torch.device(bench.device), data, bench.model())
     simulation.expected_counts = bench.counts
     trainer = simulation.model_trainer
     export = trainer.get_model_params

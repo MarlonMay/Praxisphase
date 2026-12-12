@@ -1,5 +1,6 @@
-"""Shared CPU input, local optimizer, evaluation and diagnostics for framework adapters."""
+"""Shared inputs, local optimizer, evaluation and diagnostics for framework adapters."""
 from functools import lru_cache
+import os
 from pathlib import Path
 from time import perf_counter
 
@@ -25,6 +26,7 @@ class Benchmark:
         self.plan = inputs.plan
         self.initial_state = inputs.initial_state
         self.probe = probe
+        self.device = "cpu" if probe else os.environ.get("FL_BENCH_DEVICE", "cpu")
         self.clients = {i: Subset(train_set, ids) for i, ids in enumerate(inputs.client_indices) if ids}
         self.ids = list(self.clients)
         if probe:
@@ -62,16 +64,19 @@ class Benchmark:
         if self.probe:
             self.probe_update(model, client, rnd)
             return
+        model.to(self.device)
         opt = self.optimizer(model)
         for epoch in range(self.plan["local_epochs"]):
-            train(model, self.loader(client, rnd, epoch), opt, "cpu")
+            train(model, self.loader(client, rnd, epoch), opt, self.device)
+        # Native model exchange uses host tensors, including FATE's secure sum.
+        model.cpu()
 
     def execute(self, step, name, checkpoints=None):
         model = self.model()
         rounds, accuracy, loss, elapsed = [], [], [], []
         start = perf_counter()
         for rnd in range(self.rounds):
-            with RoundMetrics("cpu") as meter:
+            with RoundMetrics(self.device) as meter:
                 state = step(model, rnd, meter)
                 model.load_state_dict(state, strict=True)
                 if self.probe:
@@ -81,7 +86,8 @@ class Benchmark:
                                                    atol=1e-5, rtol=1e-4)
                 else:
                     with meter.phase("evaluation_time"):
-                        acc, val_loss = evaluate(model, self.validation, "cpu")
+                        acc, val_loss = evaluate(model.to(self.device), self.validation, self.device)
+                        model.cpu()
                     accuracy.append(acc)
                     loss.append(val_loss)
             elapsed.append(perf_counter() - start)
@@ -91,7 +97,7 @@ class Benchmark:
         if self.probe:
             print(f"{name}: verified manifest and two native aggregations; zero optimizer steps.", flush=True)
             return
-        test_accuracy, test_loss = evaluate(model, self.test, "cpu")
+        test_accuracy, test_loss = evaluate(model.to(self.device), self.test, self.device)
         return {"accuracy": accuracy, "loss": loss, "evaluation_split": "validation",
                 "plateaus": detect_plateaus(loss, elapsed, self.plan["plateau_thresholds"]),
                 "test_accuracy": test_accuracy, "test_loss": test_loss, "total_time": elapsed[-1],

@@ -11,6 +11,7 @@ from fate.ml.aggregator.secure_aggregator import SecureAggregatorClient, SecureA
 
 from adapters.benchmark import Benchmark, datasets
 from adapters.roles import Roles, publish, wait_for
+from util.gpu_metrics import observe_cuda
 
 
 def party(ctx):
@@ -28,6 +29,11 @@ def party(ctx):
             publish(work / f"aggregate-{rnd}.json", perf_counter() - start)
         return
 
+    with observe_cuda():
+        client_rounds(ctx, work, bench)
+
+
+def client_rounds(ctx, work, bench):
     rank = int(ctx.local.party[1]) - 10000
     client = bench.ids[rank]
     aggregator = SecureAggregatorClient(ctx, aggregator_name="fedavg", aggregate_type="weighted_mean",

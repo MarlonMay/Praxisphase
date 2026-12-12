@@ -1,6 +1,6 @@
 import torch
 import torch.nn as nn
-import time
+from util.gpu_metrics import cuda_optimizer_step, sample_allocations
 
 def train(model, dataloader, optimizer, device):
     model.train()
@@ -13,9 +13,13 @@ def train(model, dataloader, optimizer, device):
 
         optimizer.zero_grad()
         output = model(data)
+        if data.is_cuda:
+            sample_allocations()
         loss = criterion(output, target)
         loss.backward()
         optimizer.step()
+        if data.is_cuda:
+            cuda_optimizer_step()
 
         total_loss += loss.item()
 

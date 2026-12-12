@@ -40,7 +40,9 @@ class Roles:
         self.env = dict(os.environ, FL_BENCH_MANIFEST=str(bench.manifest), FL_BENCH_WORK=str(work),
                         FL_BENCH_PROBE=str(int(bench.probe)), PYTHONPATH=os.pathsep.join([str(repo), str(repo.parent)]),
                         PATH=str(Path(sys.executable).parent) + os.pathsep + os.environ["PATH"],
-                        OMP_NUM_THREADS="1", MKL_NUM_THREADS="1", CUDA_VISIBLE_DEVICES="")
+                        OMP_NUM_THREADS="1", MKL_NUM_THREADS="1")
+        if bench.device == "cpu":
+            self.env["CUDA_VISIBLE_DEVICES"] = ""
         self.processes = []
 
     def start(self, name, cmd, cwd):

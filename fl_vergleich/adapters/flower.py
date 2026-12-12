@@ -1,7 +1,8 @@
-"""Flower 1.46 local CPU simulation using the benchmark's saved MNIST inputs."""
+"""Flower simulation using the benchmark's saved MNIST inputs and one active worker."""
 
 from functools import lru_cache
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import perf_counter
@@ -20,6 +21,7 @@ from model.cnn import MNIST_CNN
 from training.train import evaluate, train
 from util.plateau import detect_plateaus
 from util.round_metrics import RoundMetrics, collect_round_metrics
+from util.gpu_metrics import observe_cuda
 
 
 @lru_cache(maxsize=1)
@@ -37,8 +39,8 @@ def _participants(inputs):
     return [i for i, ids in enumerate(inputs.client_indices) if ids]
 
 
-def _local_model(arrays, plan):
-    model = MNIST_CNN()
+def _local_model(arrays, plan, device="cpu"):
+    model = MNIST_CNN().to(device)
     model.load_state_dict(arrays.to_torch_state_dict())
     options = plan["optimizer"].copy()
     if options.pop("name") != "Adam":
@@ -51,21 +53,29 @@ client = ClientApp()
 
 @client.train()
 def fit(msg, context):
+    with observe_cuda(directory=msg.content["config"].get("gpu-trace", "")):
+        return _fit(msg, context)
+
+
+def _fit(msg, context):
     torch.set_num_threads(1)
     config = msg.content["config"]
     inputs = _inputs(config["manifest"])
     plan = inputs.plan
     client_id = _participants(inputs)[context.node_config["partition-id"]]
     subset = Subset(datasets()[0], inputs.client_indices[client_id])
-    model, optimizer = _local_model(msg.content["arrays"], plan)
+    device = config.get("device", "cpu")
+    model, optimizer = _local_model(msg.content["arrays"], plan, device)
     start = perf_counter()
     for epoch in range(plan["local_epochs"]):
         batches = client_loader(subset, plan["batch_size"], plan["seed"],
                                 config["server-round"] - 1, client_id, epoch)
-        train(model, batches, optimizer, "cpu")
+        train(model, batches, optimizer, device)
+    if device == "cuda":
+        torch.cuda.synchronize()
     duration = perf_counter() - start
     metrics = MetricRecord({"num-examples": len(subset), "client-id": client_id, "train-seconds": duration})
-    return Message(RecordDict({"arrays": ArrayRecord(model.state_dict()), "metrics": metrics}), reply_to=msg)
+    return Message(RecordDict({"arrays": ArrayRecord(model.cpu().state_dict()), "metrics": metrics}), reply_to=msg)
 
 
 def _aggregate(strategy, round_no, replies, counts):
@@ -85,6 +95,7 @@ def _aggregate(strategy, round_no, replies, counts):
     return arrays, sum(reply.content["metrics"]["train-seconds"] for reply in replies)
 
 
+@observe_cuda()
 def _server_run(grid, manifest, checkpoints=None):
     inputs = _inputs(manifest)
     plan = inputs.plan
@@ -92,22 +103,24 @@ def _server_run(grid, manifest, checkpoints=None):
     train_set, test_set = datasets()
     validation = DataLoader(Subset(train_set, inputs.validation_indices), batch_size=plan["batch_size"])
     test = DataLoader(test_set, batch_size=plan["batch_size"])
-    model = MNIST_CNN()
+    device = os.environ.get("FL_BENCH_DEVICE", "cpu")
+    model = MNIST_CNN().to(device)
     arrays = ArrayRecord(inputs.initial_state)
     strategy = FedAvg(fraction_train=1.0, fraction_evaluate=0.0, min_train_nodes=len(counts),
                       min_available_nodes=len(counts), weighted_by_key="num-examples")
     rounds, accuracy, losses, elapsed = [], [], [], []
     start = perf_counter()
     for round_no in range(1, plan["rounds"] + 1):
-        with RoundMetrics("cpu") as measurement:
-            config = ConfigRecord({"manifest": manifest})
+        with RoundMetrics(device) as measurement:
+            config = ConfigRecord({"manifest": manifest, "device": device,
+                                   "gpu-trace": os.environ.get("FL_GPU_TRACE", "")})
             messages = strategy.configure_train(round_no, arrays, config, grid)
             replies = list(grid.send_and_receive(messages, timeout=3600))
             with measurement.phase("aggregation_time"):
                 arrays, measurement.train_time = _aggregate(strategy, round_no, replies, counts)
                 model.load_state_dict(arrays.to_torch_state_dict())
             with measurement.phase("evaluation_time"):
-                acc, loss = evaluate(model, validation, "cpu")
+                acc, loss = evaluate(model, validation, device)
         elapsed.append(perf_counter() - start)
         rounds.append(measurement.report())
         accuracy.append(acc)
@@ -115,7 +128,7 @@ def _server_run(grid, manifest, checkpoints=None):
         if checkpoints is not None:
             torch.save(model.state_dict(), checkpoints / f"flower-{round_no}.pt")
     total_time = elapsed[-1]
-    test_accuracy, test_loss = evaluate(model, test, "cpu")
+    test_accuracy, test_loss = evaluate(model, test, device)
     return {
         "accuracy": accuracy, "loss": losses, "evaluation_split": "validation",
         "plateaus": detect_plateaus(losses, elapsed, plan["plateau_thresholds"]),
@@ -151,7 +164,8 @@ def run(manifest, checkpoints=None):
             metrics = _server_run(grid, manifest, checkpoints)
             metrics_path.write_text(json.dumps(metrics, allow_nan=False), encoding="utf-8")
 
+        gpu = int(os.environ.get("FL_BENCH_DEVICE") == "cuda")
         run_simulation(server_app=server, client_app=client, num_supernodes=count,
-                       backend_config={"init_args": {"num_cpus": 1},
-                                       "client_resources": {"num_cpus": 1, "num_gpus": 0}})
+                       backend_config={"init_args": {"num_cpus": 1, "num_gpus": gpu},
+                                       "client_resources": {"num_cpus": 1, "num_gpus": gpu}})
         return json.loads(metrics_path.read_text(encoding="utf-8"))

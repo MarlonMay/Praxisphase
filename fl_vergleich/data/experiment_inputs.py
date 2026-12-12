@@ -103,6 +103,8 @@ def prepare_inputs(config, seed, dataset, root=ARTIFACTS / "inputs"):
         "participation": "all_nonempty", "shuffle": "numpy-pcg64(seed,round,client,epoch); zero-based",
         "plateau_thresholds": list(getattr(config, "PLATEAU_THRESHOLDS", (0.01, 0.02, 0.05))),
     }
+    if getattr(config, "PROFILE", None) == "smoke":
+        plan["test_split"] = "official_first_32"
     plan_id = hashlib.sha256(_json_bytes(plan)).hexdigest()[:16]
     manifest = folder / f"run-{allocation}-seed{seed}-{plan_id}.json"
     plan["files"] = {key: {"path": path.name, "sha256": _digest(path)}
