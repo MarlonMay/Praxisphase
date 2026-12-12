@@ -16,7 +16,7 @@ from data.mnist import load_mnist
 from training.experiment_central import CExperiment
 from training.experiment_fedavg import FLExperiment
 from util.gpu_metrics import measure_run
-from util.run_results import create_run_directory, run_attempt, write_record
+from util.run_results import create_run_directory, run_attempt, split_folder, write_record
 
 
 def main():
@@ -85,7 +85,9 @@ def main():
         print(f"Saving results in {run_dir}", flush=True)
 
     def run_and_record(label, seed, settings, execute, manifest=None):
-        path = run_dir / f"{label}-seed{seed}.json"
+        directory = run_dir / split_folder(settings.PARTITION_TYPE, settings.DIRICHLET_ALPHA)
+        directory.mkdir(exist_ok=True)
+        path = directory / f"{label}-seed{seed}.json"
         record = {"method": label, "seed": seed, "device": str(device), "torch": torch.__version__,
                   "config": vars(settings)}
         if label.startswith("FedAvg-"):
@@ -140,8 +142,8 @@ def main():
                 manifest = None
                 checkpoints = None
                 if compare:
-                    checkpoints = run_dir / f"checkpoints-{settings.PARTITION_TYPE}-seed{seed}"
-                    checkpoints.mkdir()
+                    checkpoints = run_dir / split_folder(settings.PARTITION_TYPE, settings.DIRICHLET_ALPHA) / f"checkpoints-seed{seed}"
+                    checkpoints.mkdir(parents=True)
                 if not external or compare:
                     manifest = run_and_record(f"FedAvg-{settings.PARTITION_TYPE}", seed, settings,
                         lambda plan, progress: FLExperiment(settings, train_dataset, test_dataset, device).run(

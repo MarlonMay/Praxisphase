@@ -37,6 +37,13 @@ def read_record(path):
     return data
 
 
+def invocation_dir(path):
+    folder = path.parent
+    if folder.name == "iid" or folder.name.startswith("dirichlet-alpha-"):
+        return folder.parent
+    return folder
+
+
 def load_results(sources):
     paths = set()
     logs = set()
@@ -52,7 +59,7 @@ def load_results(sources):
             logs.update(p.resolve() for p in source.glob("**/*suite-*/*.json"))
         else:
             raise ValueError(f"input does not exist: {source}")
-    directories.update(p.parent for p in paths)
+    directories.update(invocation_dir(p) for p in paths)
     nearby = {p for parent in {d.parent for d in directories} for p in parent.glob("*suite-*/*.json")}
     runs, issues, failed_dirs = {}, [], set()
     for path in sorted(logs | nearby):
@@ -148,7 +155,7 @@ def build_report(sources, *, run_details=False):
                          reference_context=context))
         group_ids[path] = group
         status = data.get("status")
-        if status not in (None, "complete") or status is None and path.parent in failed_dirs:
+        if status not in (None, "complete") or status is None and invocation_dir(path) in failed_dirs:
             issues.append({"reason": status or "failed_invocation_without_run_status", "source": str(path),
                            "last_completed_round": data.get("last_completed_round"), "error": data.get("error")})
             continue
@@ -299,18 +306,21 @@ def write_run_html(directory):
     """Write one report next to the raw records, dated at the last saved result."""
     report = build_report([directory], run_details=True)
     records = [row["record"] for row in report["raw_runs"]]
-    latest = max((p.stat().st_mtime for p in directory.glob("*.json")), default=directory.stat().st_mtime)
+    paths = [Path(row["source"]) for row in report["raw_runs"]]
+    paths.extend(directory.glob("invocation.json"))
+    latest = max((p.stat().st_mtime for p in paths), default=directory.stat().st_mtime)
     stamp = datetime.fromtimestamp(latest, timezone.utc)
     parameters = [directory.name.split("-")[0]]
     labels = parameters
     if records:
         cfg = records[0]["config"]
         methods = sorted({r["method"].split("-")[0] for r in records})
-        splits = sorted({r["config"]["PARTITION_TYPE"] for r in records})
-        split = "-".join(splits)
-        if "dirichlet" in splits:
-            alpha = next(r["config"]["DIRICHLET_ALPHA"] for r in records if r["config"]["PARTITION_TYPE"] == "dirichlet")
-            split += f"-alpha{alpha:g}"
+        splits = {r["config"]["PARTITION_TYPE"] for r in records}
+        split_labels = ["iid"] if "iid" in splits else []
+        alphas = sorted({r["config"]["DIRICHLET_ALPHA"] for r in records
+                         if r["config"]["PARTITION_TYPE"] == "dirichlet"})
+        split_labels.extend(f"dirichlet-alpha{alpha:g}" for alpha in alphas)
+        split = "+".join(split_labels)
         seeds = "-".join(map(str, cfg["SEEDS"]))
         parameters = [cfg["PROFILE"], "+".join(methods), records[0]["device"], split,
                       f"{cfg['NUM_CLIENTS']}clients", f"{cfg['ROUNDS']}r", f"{cfg['LOCAL_EPOCHS']}ep",
@@ -326,7 +336,7 @@ def write_run_html(directory):
     filename = "_".join([stamp.strftime("%Y-%m-%d_%H-%M-%SZ"), *parameters]) + ".html"
     path = directory / filename
     from util.plotter import local_plans, plot_links
-    plots = plot_links(local_plans(report), comparison=False)
+    plots = plot_links(local_plans(report, directory), comparison=False)
     write_export(path.with_suffix(".csv"), summary_csv(report))
     write_export(path, html_report.render(report, run_title=heading, plots=plots))
     return path

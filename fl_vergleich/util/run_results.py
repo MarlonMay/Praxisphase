@@ -6,6 +6,14 @@ from itertools import count
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 
+def split_folder(split, alpha):
+    if split == "dirichlet":
+        return f"dirichlet-alpha-{alpha}"
+    if split == "iid":
+        return "iid"
+    raise ValueError(f"Unknown partition type: {split}")
+
+
 def create_run_directory(root, profile, methods):
     try:
         start = datetime.now(ZoneInfo("Europe/Berlin"))

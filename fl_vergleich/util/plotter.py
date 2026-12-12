@@ -1,6 +1,6 @@
 """Draw round histories from saved measurements, independently of training."""
 import argparse
-from collections import defaultdict
+from collections import Counter, defaultdict
 import hashlib
 import importlib.util
 from itertools import accumulate
@@ -28,20 +28,24 @@ METRICS = {
 FIELDS = {"peak_ram": "memory", "peak_gpu": "peak_gpu_memory"}
 
 
-def local_plans(report):
+def local_plans(report, directory):
     records = {row["source"]: row["record"] for row in report["raw_runs"]}
     groups = [item for item in report["groups"] if item["sources"]]
+    parents = [Path(item["sources"][0]).parent.relative_to(directory.resolve()) for item in groups]
+    counts = Counter(parents)
     plans = []
-    for item in groups:
+    for item, parent in zip(groups, parents):
         group = item["group"]
         rows = item.get("rounds")
         if rows is None:
             rows = summarize([observations(records[path]) for path in item["sources"]],
                              group["config"]["ROUNDS"])["rounds"]
         prefix = "plot"
-        if len(groups) > 1:
+        if counts[parent] > 1:
             digest = hashlib.sha256(key(group).encode()).hexdigest()[:8]
             prefix += f"_{group['method']}_{digest}"
+        if parent != Path("."):
+            prefix = (parent / "plots" / prefix).as_posix()
         plans.append((prefix, title(group), [(group["method"], rows, len(item["seeds"]))]))
     return plans
 
@@ -163,6 +167,7 @@ def render_plans(directory, plans, *, comparison=False, show=False, fallback_arg
     opened = []
     try:
         for prefix, context, series in plans:
+            (directory / prefix).parent.mkdir(parents=True, exist_ok=True)
             for suffix, metric, heading, threshold in specs(comparison):
                 fig = figure(series, metric, heading, context, threshold, comparison=comparison)
                 opened.append(fig)
@@ -178,7 +183,7 @@ def render_plans(directory, plans, *, comparison=False, show=False, fallback_arg
 
 def export_run_plots(directory, *, show=False):
     report = build_report([directory], run_details=True)
-    render_plans(directory, local_plans(report), show=show, fallback_args=[str(directory.resolve())])
+    render_plans(directory, local_plans(report, directory), show=show, fallback_args=[str(directory.resolve())])
 
 
 def export_comparison_plots(report, report_path):

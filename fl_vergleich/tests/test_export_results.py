@@ -265,14 +265,14 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(failed["metrics"]["test_accuracy"], 0.8)
         group, = build_report([self.root])["groups"]
         self.assertEqual(group["n_valid"], 0)
-        html, = attempt.parent.glob("*.html")
+        html, = attempt.parent.parent.glob("*.html")
         self.assertIn("Fehlgeschlagen", html.read_text(encoding="utf-8"))
 
     def test_pilot_writes_timestamped_html_for_requested_seeds_without_plots(self):
         import main
 
         args = ["main", "--profile", "pilot", "--framework", "fedavg", "--device", "cpu",
-                "--seeds", "42", "91", "--rounds", "20", "--no-plots"]
+                "--seeds", "42", "91", "--rounds", "20", "--split", "both", "--no-plots"]
         metrics = self.fixture("FedAvg", 42)["metrics"]
         with patch("sys.argv", args), patch.dict("os.environ"), patch.object(main, "ARTIFACTS", self.root), \
                 patch.object(main, "load_mnist", return_value=(None, None)), \
@@ -280,11 +280,15 @@ class ExportTests(unittest.TestCase):
                 patch.object(main.FLExperiment, "run", return_value=metrics):
             main.main()
         html, = self.root.rglob("*.html")
-        for suffix in ("accuracy", "accuracy_2pct", "accuracy_5pct", "loss", "round_time", "peak_ram", "peak_gpu"):
-            self.assertTrue((html.parent / f"plot_{suffix}.png").read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))
-        self.assertRegex(html.name, r"^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}Z_pilot_FedAvg_cpu_iid_")
-        self.assertIn("20r_2ep_batch32_lr0.001_seeds-42-91", html.name)
         page = html.read_text(encoding="utf-8")
+        for folder in ("iid", "dirichlet-alpha-0.5"):
+            self.assertEqual(len(list((html.parent / folder).glob("*-seed*.json"))), 2)
+            for suffix in ("accuracy", "accuracy_2pct", "accuracy_5pct", "loss", "round_time", "peak_ram", "peak_gpu"):
+                name = f"{folder}/plots/plot_{suffix}.png"
+                self.assertIn(f'href="{name}"', page)
+                self.assertTrue((html.parent / name).read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))
+        self.assertRegex(html.name, r"^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}Z_pilot_FedAvg_cpu_iid\+dirichlet-alpha0.5_")
+        self.assertIn("20r_2ep_batch32_lr0.001_seeds-42-91", html.name)
         self.assertIn("<title>Pilot · FedAvg · CPU · iid", page)
         self.assertIn("Seeds 42, 91", page)
         self.assertIn("<td>Finale Test-Accuracy</td><td>80 %</td><td>0 Prozentpunkte</td><td>2 von 2</td>", page)
