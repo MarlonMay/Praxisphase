@@ -6,3 +6,5 @@ __pychace__/
 
 #data
 data/MNIST/
+# Framework virtual environments
+.venv-*/

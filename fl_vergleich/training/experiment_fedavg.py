@@ -21,7 +21,13 @@ class FLExperiment:
     def run(self, run_id=0):
         set_seed(self.config.SEED + run_id)
 
-        clients = iid_partition(self.train_dataset, self.config.NUM_CLIENTS)
+        clients = [
+            client for client in iid_partition(self.train_dataset, self.config.NUM_CLIENTS)
+            if len(client) > 0
+        ]
+        if not clients:
+            raise ValueError("FedAvg needs at least one nonempty client.")
+        sample_counts = [len(client) for client in clients]
 
         model = MNIST_CNN().to(self.device)
 
@@ -72,7 +78,7 @@ class FLExperiment:
                 client_weights.append(local_model.state_dict())
 
             # FedAvg
-            avg_weights = fed_avg(client_weights)
+            avg_weights = fed_avg(client_weights, sample_counts)
             model.load_state_dict(avg_weights)
 
             acc, loss = evaluate(model, test_loader, self.device)
