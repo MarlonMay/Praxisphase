@@ -6,7 +6,8 @@ import unittest
 from unittest.mock import patch
 
 from config import get_config
-from util.export_results import build_report
+from util.export_results import build_report, main as export_main
+from util.html_report import render
 from util.run_results import run_attempt, save_round, validate_metrics, write_record
 
 
@@ -58,6 +59,28 @@ class ExportTests(unittest.TestCase):
         pair, = result["paired_differences"]
         # Five paired differences [1,2,3,4,5]: sum of squared deviations = 10.
         self.assertEqual(pair["rounds"][19]["round_time"], {"mean": 3, "sd": sqrt(10 / 4), "n": 5})
+        page = render(result)
+        self.assertIn("Gepaarter Vergleich", page)
+        self.assertIn("<td>20</td><td>3 s</td><td>1,581 s</td><td>5 von 5</td>", page)
+        self.assertIn("<td>1 %</td><td>Zeit bis Plateau</td><td>42,5 s</td><td>0,707 s</td><td>2 von 5</td>", page)
+        self.assertIn("<td>Finale Testgenauigkeit</td><td>0 Prozentpunkte</td>", page)
+
+    def test_html_export_cli_separates_single_example_from_benchmark(self):
+        source = self.put(self.fixture("Flower", 42))
+        json_path, example = self.root / "summary.json", self.root / "example.html"
+        with patch("sys.argv", ["export", str(source), "--output", str(json_path)]):
+            export_main()
+        group, = json.loads(json_path.read_bytes())["groups"]
+        self.assertEqual(group["status"], "incomplete")
+        overview = json_path.with_suffix(".html").read_text(encoding="utf-8")
+        self.assertIn("<td>Offen</td>", overview)
+        self.assertNotIn("Finale Testgenauigkeit", overview)
+        with patch("sys.argv", ["export", str(source), "--example-html", str(example)]):
+            export_main()
+        page = example.read_text(encoding="utf-8")
+        self.assertIn("Einzelbeispiel", page)
+        self.assertIn("<td>Finale Testgenauigkeit</td><td>80 %</td><td>—</td><td>1 von 1</td>", page)
+        self.assertIn("<td>1 %</td><td>Plateau-Runde</td><td>—</td><td>—</td><td>0 von 1</td>", page)
 
     def test_abort_and_retry(self):
         for seed in range(42, 46):

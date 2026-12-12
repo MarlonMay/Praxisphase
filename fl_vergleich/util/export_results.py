@@ -9,6 +9,7 @@ from tempfile import NamedTemporaryFile
 
 
 from config import get_config
+from util import html_report
 from util.run_results import FINAL, ROUND, numeric, validate_metrics
 
 ENVIRONMENT = ("gpu_model", "cuda_runtime", "gpu_memory_scope", "gpu_sample_interval_seconds")
@@ -252,14 +253,48 @@ def build_report(sources):
             "groups": groups, "paired_differences": comparisons, "issues": issues}
 
 
+def write_export(path, content):
+    path.parent.mkdir(exist_ok=True, parents=True)
+    with NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
+        temp = Path(tmp.name)
+    try:
+        temp.write_text(content, encoding="utf-8")
+        temp.replace(path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def example_group(report):
+    if len(report["raw_runs"]) != 1 or report["issues"]:
+        raise ValueError("the example needs one valid, completed run")
+    raw, = report["raw_runs"]
+    path, data = raw["source"], raw["record"]
+    item, = report["groups"]
+    return dict(item, sources=[path], seeds=[data["seed"]], n_valid=1,
+                **summarize([observations(data)], data["config"]["ROUNDS"]),
+                plateaus=summarize_plateaus(data["config"], [path], {path: data}))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("sources", type=Path, nargs="+", help="Result directories or individual run files")
-    parser.add_argument("--output", type=Path, default=Path("artifacts/exports/multi-run.json"))
+    outputs = parser.add_mutually_exclusive_group()
+    outputs.add_argument("--output", type=Path, help="JSON output; also writes HTML alongside it")
+    outputs.add_argument("--example-html", type=Path, metavar="FILE", help="HTML preview from a single saved run")
     args = parser.parse_args()
-    if args.output.exists():
+    if args.example_html and (len(args.sources) != 1 or not args.sources[0].is_file()):
+        parser.error("--example-html expects exactly one raw run file")
+    output = args.output or Path("artifacts/exports/multi-run.json")
+    html = args.example_html or output.with_suffix(".html")
+    if html.suffix.lower() != ".html" or (not args.example_html and html.resolve() == output.resolve()):
+        parser.error("use separate .html and JSON output files")
+    if html.exists():
+        with html.open(encoding="utf-8") as previous_html:
+            if previous_html.read(len(html_report.MARKER)) != html_report.MARKER:
+                parser.error("HTML output exists and is not a benchmark report")
+    if not args.example_html and output.exists():
         try:
-            previous = read_record(args.output)
+            previous = read_record(output)
         except (ValueError, OSError) as exc:
             parser.error(f"cannot replace existing output: {exc}")
         if not {"raw_runs", "groups", "paired_differences", "issues"} <= previous.keys():
@@ -270,16 +305,16 @@ def main():
         parser.error(str(exc))
     if not report["raw_runs"] and not report["issues"]:
         parser.error("no saved results or failure records found")
-    args.output.parent.mkdir(exist_ok=True, parents=True)
-    with NamedTemporaryFile(dir=args.output.parent, delete=False) as tmp:
-        temp = Path(tmp.name)
     try:
-        temp.write_text(json.dumps(report, indent=2, allow_nan=False), encoding="utf-8")
-        temp.replace(args.output)
-    finally:
-        temp.unlink(missing_ok=True)
-    print(f"{len(report['raw_runs'])} runs, {len(report['groups'])} groups, "
-          f"{len(report['paired_differences'])} paired groups, {len(report['issues'])} issues -> {args.output}")
+        page = html_report.render(report, example_group(report) if args.example_html else None)
+    except ValueError as exc:
+        parser.error(str(exc))
+    if not args.example_html:
+        write_export(output, json.dumps(report, indent=2, allow_nan=False))
+        print(f"{len(report['raw_runs'])} runs, {len(report['groups'])} groups, "
+              f"{len(report['paired_differences'])} paired groups, {len(report['issues'])} issues -> {output}")
+    write_export(html, page)
+    print(f"HTML -> {html}")
 
 
 if __name__ == "__main__":
