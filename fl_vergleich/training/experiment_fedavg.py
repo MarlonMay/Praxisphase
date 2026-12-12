@@ -19,7 +19,7 @@ class FLExperiment:
         self.test_dataset = test_dataset
         self.device = device
 
-    def run(self, run_id=0, *, manifest=None):
+    def run(self, run_id=0, *, manifest=None, checkpoints=None):
         if manifest is None:
             seeds = getattr(self.config, "SEEDS", None)
             seed = seeds[run_id] if seeds is not None else self.config.SEED + run_id
@@ -71,6 +71,8 @@ class FLExperiment:
             round_metrics.append(metrics)
             accuracy_list.append(acc)
             loss_list.append(loss)
+            if checkpoints is not None:
+                torch.save(model.state_dict(), checkpoints / f"reference-{round_index+1}.pt")
 
             print(f"Seed {plan['seed']} | Round {round_index+1} | "
                   f"Val Acc: {acc:.4f} | Val Loss: {loss:.4f} | "

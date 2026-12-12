@@ -1,6 +1,41 @@
 Flower 1.46.0 | CPU simulation with two PyTorch clients
 =======================================================
 
+Project runner
+
+From PowerShell in the repository, this command checks both saved seed-42
+partitions in the installed WSL Flower environment. It loads the weights
+and constructs the optimizer. It performs zero updates and starts no Ray
+simulation.
+
+    .\.venv-flower\Scripts\python.exe main.py --framework flower --profile benchmark --seeds 42 --split both --check-only
+
+Both checks passed with 54,000 training and 6,000 validation examples.
+Two echo clients exercised the Ray transport using unchanged weights and
+zero optimizer steps. A separate aggregation test verified weights of 25%
+and 75% for client counts of 8 and 24. A trained comparison through the
+project runner is pending.
+
+For an approved training run, --framework flower selects Flower and
+--framework compare runs the reference and Flower in the same environment.
+Use --rounds to select the pilot length. Both methods reload the same
+manifest. Each client starts each round with fresh Adam state and uses the
+same deterministic minibatch order. All nonempty clients must reply with
+their expected sample counts for aggregation to proceed.
+
+Flower uses one local Ray worker and one PyTorch CPU thread. Worker training
+times therefore occur sequentially. The server times aggregation and central
+validation. Other round time includes messaging and scheduling. RAM covers
+sampled RSS of the main process and descendants. GPU memory is inapplicable.
+Startup before the server loop and the final test are outside round timing.
+Each run writes the same per-round metrics JSON as the reference under
+artifacts/results. The compare mode also saves both global states per round
+and comparison.json with the maximum absolute difference and tolerance check
+(atol 1e-5, rtol 1e-4). Use individual runs for performance measurements
+because writing comparison checkpoints adds disk I/O between rounds.
+
+Standalone installation test
+
 The ServerApp sends the initial CNN state and averages two ClientApp replies.
 Ray runs the client work on the local machine. This guide uses the Python
 simulation entry point to keep the reference tensors and client code visible.
