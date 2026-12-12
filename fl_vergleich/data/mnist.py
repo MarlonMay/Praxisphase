@@ -26,6 +26,16 @@ def load_mnist():
     return train_dataset, test_dataset
 
 
+def split_train_validation(dataset, fraction, seed):
+    """Hold out fixed validation indices without changing the training RNG."""
+    if len(dataset) < 2 or not 0 < fraction < 1:
+        raise ValueError("Validation requires at least two examples and a fraction between zero and one.")
+
+    indices = np.random.default_rng(seed).permutation(len(dataset))
+    validation_size = max(1, int(len(dataset) * fraction))
+    return Subset(dataset, indices[validation_size:]), Subset(dataset, indices[:validation_size])
+
+
 # IID Partition
 def iid_partition(dataset, num_clients):
     indices = np.random.permutation(len(dataset))

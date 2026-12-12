@@ -28,7 +28,7 @@ def evaluate(model, dataloader, device):
     total = 0
     loss_total = 0
 
-    criterion = nn.CrossEntropyLoss()
+    criterion = nn.CrossEntropyLoss(reduction="sum")
 
     with torch.no_grad():
         for data, target in dataloader:
@@ -44,6 +44,6 @@ def evaluate(model, dataloader, device):
             total += target.size(0)
 
     accuracy = correct / total
-    loss = loss_total / len(dataloader)
+    loss = loss_total / total
 
     return accuracy, loss

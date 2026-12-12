@@ -51,7 +51,7 @@ class FLPlotter:
 
         plt.xlabel("Rounds")
         plt.ylabel("Accuracy")
-        plt.title("Accuracy vs Rounds")
+        plt.title("Validation Accuracy vs Rounds")
         plt.legend()
         plt.grid()
 
@@ -74,7 +74,7 @@ class FLPlotter:
 
         plt.xlabel("Rounds")
         plt.ylabel("Loss")
-        plt.title("Loss vs Rounds")
+        plt.title("Validation Loss vs Rounds")
         plt.legend()
         plt.grid()
 
