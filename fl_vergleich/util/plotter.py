@@ -26,12 +26,10 @@ class FLPlotter:
             self.results[framework_name]["memory"].append(memory)
 
     def _compute_stats(self, runs):
-        """
-        Berechnet Mean + Std über mehrere Runs
-        """
+        """Return the per-round mean and sample SD, if at least two runs exist."""
         runs = np.array(runs)
         mean = np.mean(runs, axis=0)
-        std = np.std(runs, axis=0)
+        std = np.std(runs, axis=0, ddof=1) if len(runs) > 1 else None
         return mean, std
 
     def plot_accuracy(self):
@@ -42,12 +40,8 @@ class FLPlotter:
             rounds = range(1, len(mean) + 1)
 
             plt.plot(rounds, mean, label=framework)
-            plt.fill_between(
-                rounds,
-                mean - std,
-                mean + std,
-                alpha=0.2
-            )
+            if std is not None:
+                plt.fill_between(rounds, mean - std, mean + std, alpha=0.2)
 
         plt.xlabel("Rounds")
         plt.ylabel("Accuracy")
@@ -65,12 +59,8 @@ class FLPlotter:
             rounds = range(1, len(mean) + 1)
 
             plt.plot(rounds, mean, label=framework)
-            plt.fill_between(
-                rounds,
-                mean - std,
-                mean + std,
-                alpha=0.2
-            )
+            if std is not None:
+                plt.fill_between(rounds, mean - std, mean + std, alpha=0.2)
 
         plt.xlabel("Rounds")
         plt.ylabel("Loss")
