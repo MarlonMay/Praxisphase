@@ -6,7 +6,39 @@ as fate. This guide uses the standalone multiprocess launcher. The guest
 and host each train a model on their own rows. The arbiter coordinates
 aggregation. This deployment needs one machine and three local roles. [1-3]
 
-Local verification on 12 December 2026
+Shared benchmark runner
+
+From PowerShell in the repository, verify the adapter using the installed
+fate environment in WSL Ubuntu. The Windows Python is the launcher.
+
+    .\.venv-flower\Scripts\python.exe main.py --framework fate --profile benchmark --seeds 42 --split both --check-only
+
+The check verifies the shared weights and partition files for each split.
+It sends two synthetic client contributions, adding 2 and 6 to each model
+parameter with sample counts 8 and 24. The expected global increment is 5
+per round and 10 after two rounds. This check performs zero optimizer steps.
+
+FATE starts a standalone federation with a guest, one host per remaining
+nonempty client and an arbiter. The guest and hosts use the benchmark
+PyTorch loop. SecureAggregatorClient takes the local sample count and
+FATE's arbiter performs secure weighted aggregation. All clients receive
+the aggregated model. The coordinator evaluates the guest's copy. The
+aggregation timer starts after the clients signal that local work is
+complete and covers the arbiter's secure aggregation call.
+
+For an approved trained pilot use --profile pilot --rounds 2 --seeds 42
+--split both --compare-reference --no-plots in place of the check options.
+Keep --framework fate. Both implementations load the same files for the
+seed and split. Each client uses a fresh Adam per round and the shared
+minibatch order. The coordinator records validation loss and accuracy each
+round, plateau thresholds and final official test metrics. JSON results
+are written under artifacts/results. In comparison mode, each round also
+produces reference and framework checkpoints and a tensor tolerance check.
+The adapter uses one CPU thread per training process. Peak RAM covers the
+coordinator and descendants. GPU memory is null in CPU runs. For concurrent
+clients, training time counts overlapping intervals only once.
+
+Standalone installation spike verified on 12 December 2026
 
 Python 3.10.22, pyfate 2.2.0, torch 2.14.1+cpu, torchvision 0.29.2+cpu.
 The guest, host and arbiter completed one local launch. guest-global.pt and

@@ -6,7 +6,42 @@ The TaskRunner workspace contains the plan, participant configuration and
 model checkpoints. The selected upstream release is 1.9. The maintainers
 describe development as discontinued and archiving as planned. [1-3]
 
-Local verification on 12 December 2026
+Shared benchmark runner
+
+From PowerShell in the repository, verify the adapter using the installed
+openfl environment in WSL Ubuntu. The Windows Python is the launcher.
+
+    .\.venv-flower\Scripts\python.exe main.py --framework openfl --profile benchmark --seeds 42 --split both --check-only
+
+The check verifies the shared weights and partition files for each split.
+It sends two synthetic client contributions, adding 2 and 6 to each model
+parameter with sample counts 8 and 24. The expected global increment is 5
+per round and 10 after two rounds. This check performs zero optimizer steps.
+
+OpenFL starts an aggregator and one collaborator process per nonempty
+client. They communicate over localhost using gRPC and mutual TLS. A private
+temporary workspace holds the plan and certificates. The plan selects the
+training task and RESET optimizer treatment. Evaluation runs centrally.
+The adapter exports the next-round model tensors from the aggregator after
+reduction. OpenFL 1.9's optional SQLite recovery expects an internal best
+validation score, so it is disabled for this centrally evaluated plan.
+Aggregation timing covers the aggregator's training-task reduction,
+including preparation of the next model. Workspace setup and certificate
+generation precede the timed rounds.
+
+For an approved trained pilot use --profile pilot --rounds 2 --seeds 42
+--split both --compare-reference --no-plots in place of the check options.
+Keep --framework openfl. Both implementations load the same files for the
+seed and split. Each client uses a fresh Adam per round and the shared
+minibatch order. The coordinator records validation loss and accuracy each
+round, plateau thresholds and final official test metrics. JSON results
+are written under artifacts/results. In comparison mode, each round also
+produces reference and framework checkpoints and a tensor tolerance check.
+The adapter uses one CPU thread per training process. Peak RAM covers the
+coordinator and descendants. GPU memory is null in CPU runs. For concurrent
+clients, training time counts overlapping intervals only once.
+
+Standalone installation spike verified on 12 December 2026
 
 Python 3.10.22, openfl 1.9, torch 2.4.1+cpu, torchvision 0.19.1+cpu,
 pip 24.3.1 and setuptools 80.10.2. The aggregator, Alice and Bob completed

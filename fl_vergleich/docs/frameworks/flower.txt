@@ -13,8 +13,24 @@ simulation.
 Both checks passed with 54,000 training and 6,000 validation examples.
 Two echo clients exercised the Ray transport using unchanged weights and
 zero optimizer steps. A separate aggregation test verified weights of 25%
-and 75% for client counts of 8 and 24. A trained comparison through the
-project runner is pending.
+and 75% for client counts of 8 and 24.
+
+The trained seed-42 CPU pilot used five clients, two local epochs and two
+rounds. Flower received all five replies in every round. On IID and
+Dirichlet (alpha 0.5), the round-one maximum parameter difference from the
+reference was 5.96e-8. Round two exceeded the configured tolerance on IID
+(0.03826) and Dirichlet (0.06054). Round-two validation loss was 0.04633
+for the reference and 0.04523 for Flower on IID, and 0.03906 and 0.03859
+on Dirichlet. The cause of the second-round divergence is open.
+Run files: artifacts/results/pilot-7diyvfeh.
+
+Single-client follow-up: IID client 0, seed 42, started from the saved
+round-one reference state in both implementations. Both processed the same
+10,800 images in the same order, with fresh Adam state and 338 minibatches
+per local epoch. The parameter hashes matched after each of two epochs.
+Before aggregation, all 232,650 parameters matched exactly (max error 0).
+This isolates local training for one client given identical starting weights.
+Details: diagnostics/client-update/result.json in the pilot run directory.
 
 For an approved training run, --framework flower selects Flower and
 --framework compare runs the reference and Flower in the same environment.
