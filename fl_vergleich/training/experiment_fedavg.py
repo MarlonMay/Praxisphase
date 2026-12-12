@@ -7,6 +7,7 @@ from training.train import train, evaluate
 from data.experiment_inputs import client_loader, load_inputs, prepare_inputs
 from util.plateau import detect_plateaus, format_plateaus
 from util.seed import set_seed
+from util.run_results import save_round
 from util.round_metrics import RoundMetrics, collect_round_metrics, format_round_metrics
 from copy import deepcopy
 from training.fedavg import fed_avg
@@ -19,7 +20,7 @@ class FLExperiment:
         self.test_dataset = test_dataset
         self.device = device
 
-    def run(self, run_id=0, *, manifest=None, checkpoints=None):
+    def run(self, run_id=0, *, manifest=None, checkpoints=None, progress=None):
         if manifest is None:
             seeds = getattr(self.config, "SEEDS", None)
             seed = seeds[run_id] if seeds is not None else self.config.SEED + run_id
@@ -71,6 +72,7 @@ class FLExperiment:
             round_metrics.append(metrics)
             accuracy_list.append(acc)
             loss_list.append(loss)
+            save_round(progress, round_index + 1, acc, loss, metrics)
             if checkpoints is not None:
                 torch.save(model.state_dict(), checkpoints / f"reference-{round_index+1}.pt")
 

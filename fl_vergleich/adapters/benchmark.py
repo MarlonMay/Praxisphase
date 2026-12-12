@@ -12,6 +12,7 @@ from data.mnist import load_mnist
 from model.cnn import MNIST_CNN
 from training.train import evaluate, train
 from util.plateau import detect_plateaus
+from util.run_results import save_round
 from util.round_metrics import RoundMetrics, collect_round_metrics
 
 
@@ -71,7 +72,7 @@ class Benchmark:
         # Native model exchange uses host tensors, including FATE's secure sum.
         model.cpu()
 
-    def execute(self, step, name, checkpoints=None):
+    def execute(self, step, name, checkpoints=None, progress=None):
         model = self.model()
         rounds, accuracy, loss, elapsed = [], [], [], []
         start = perf_counter()
@@ -92,6 +93,8 @@ class Benchmark:
                     loss.append(val_loss)
             elapsed.append(perf_counter() - start)
             rounds.append(meter.report())
+            if not self.probe:
+                save_round(progress, rnd + 1, acc, val_loss, rounds[-1])
             if checkpoints is not None:
                 torch.save(model.state_dict(), checkpoints / f"{name}-{rnd + 1}.pt")
         if self.probe:

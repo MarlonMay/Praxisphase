@@ -51,17 +51,17 @@ def client_rounds(ctx, work, bench):
             publish(work / f"global-{rnd}.pt", model.state_dict())
 
 
-def _execute(manifest, checkpoints, probe):
+def _execute(manifest, checkpoints, probe, progress=None):
     bench = Benchmark(manifest, probe)
     parties = [f"{'guest' if rank == 0 else 'host'}:{10000 + rank}" for rank in range(len(bench.ids))]
     with TemporaryDirectory(prefix="fate-benchmark-") as tmp, Roles(Path(tmp), bench) as roles:
         cmd = [sys.executable, "-m", "adapters.fate", "--parties", *parties, "arbiter:9999", "--log_level", "INFO"]
         roles.start("fate", cmd, tmp)
-        return bench.execute(roles.step, "fate", checkpoints)
+        return bench.execute(roles.step, "fate", checkpoints, progress)
 
 
-def run(manifest, checkpoints=None):
-    return _execute(manifest, checkpoints, False)
+def run(manifest, checkpoints=None, progress=None):
+    return _execute(manifest, checkpoints, False, progress)
 
 
 def check_inputs(manifest):

@@ -7,6 +7,7 @@ from training.train import train, evaluate
 from data.mnist import iid_partition, split_train_validation
 from util.plateau import DEFAULT_THRESHOLDS, detect_plateaus, format_plateaus
 from util.seed import set_seed
+from util.run_results import save_round
 from util.round_metrics import RoundMetrics, collect_round_metrics, format_round_metrics
 
 
@@ -21,7 +22,7 @@ class CExperiment:
         self.test_dataset = test_dataset
         self.device = device
 
-    def run(self, run_id=0, *, seed=None):
+    def run(self, run_id=0, *, seed=None, progress=None):
         if seed is None:
             seed = self.config.SEED + run_id
         set_seed(seed)
@@ -69,6 +70,7 @@ class CExperiment:
             round_metrics.append(metrics)
             accuracy_list.append(acc)
             loss_list.append(loss)
+            save_round(progress, round + 1, acc, loss, metrics)
 
             print(f"Seed {seed} | Round {round+1} | "
                   f"Val Acc: {acc:.4f} | Val Loss: {loss:.4f} | "

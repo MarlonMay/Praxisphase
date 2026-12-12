@@ -142,15 +142,15 @@ def _workspace(roles):
         roles.start(f"client{i}", [*command, "collaborator", "start", "-n", f"client{i}"], work)
 
 
-def _execute(manifest, checkpoints, probe):
+def _execute(manifest, checkpoints, probe, progress=None):
     bench = Benchmark(manifest, probe)
     with TemporaryDirectory(prefix="openfl-benchmark-") as tmp, Roles(Path(tmp), bench) as roles:
         _workspace(roles)
-        return bench.execute(roles.step, "openfl", checkpoints)
+        return bench.execute(roles.step, "openfl", checkpoints, progress)
 
 
-def run(manifest, checkpoints=None):
-    return _execute(manifest, checkpoints, False)
+def run(manifest, checkpoints=None, progress=None):
+    return _execute(manifest, checkpoints, False, progress)
 
 
 def check_inputs(manifest):

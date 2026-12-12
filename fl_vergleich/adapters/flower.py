@@ -20,6 +20,7 @@ from data.mnist import load_mnist
 from model.cnn import MNIST_CNN
 from training.train import evaluate, train
 from util.plateau import detect_plateaus
+from util.run_results import save_round
 from util.round_metrics import RoundMetrics, collect_round_metrics
 from util.gpu_metrics import observe_cuda
 
@@ -96,7 +97,7 @@ def _aggregate(strategy, round_no, replies, counts):
 
 
 @observe_cuda()
-def _server_run(grid, manifest, checkpoints=None):
+def _server_run(grid, manifest, checkpoints=None, progress=None):
     inputs = _inputs(manifest)
     plan = inputs.plan
     counts = {i: len(inputs.client_indices[i]) for i in _participants(inputs)}
@@ -125,6 +126,7 @@ def _server_run(grid, manifest, checkpoints=None):
         rounds.append(measurement.report())
         accuracy.append(acc)
         losses.append(loss)
+        save_round(progress, round_no, acc, loss, rounds[-1])
         if checkpoints is not None:
             torch.save(model.state_dict(), checkpoints / f"flower-{round_no}.pt")
     total_time = elapsed[-1]
@@ -152,7 +154,7 @@ def check_inputs(manifest):
           f"{len(inputs.validation_indices)} validation examples, zero optimizer steps.")
 
 
-def run(manifest, checkpoints=None):
+def run(manifest, checkpoints=None, progress=None):
     manifest = str(manifest.resolve())
     count = len(_participants(_inputs(manifest)))
     server = ServerApp()
@@ -161,7 +163,7 @@ def run(manifest, checkpoints=None):
 
         @server.main()
         def execute(grid, context):
-            metrics = _server_run(grid, manifest, checkpoints)
+            metrics = _server_run(grid, manifest, checkpoints, progress)
             metrics_path.write_text(json.dumps(metrics, allow_nan=False), encoding="utf-8")
 
         gpu = int(os.environ.get("FL_BENCH_DEVICE") == "cuda")

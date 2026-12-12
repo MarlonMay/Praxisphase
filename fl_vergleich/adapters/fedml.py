@@ -22,7 +22,7 @@ class Simulation(FedAvgAPI):
         pass
 
 
-def _execute(manifest, checkpoints, probe):
+def _execute(manifest, checkpoints, probe, progress=None):
     bench = Benchmark(manifest, probe)
     n = len(bench.ids)
     args = SimpleNamespace(dataset="mnist", model="cnn", comm_round=1, client_num_in_total=n,
@@ -55,11 +55,11 @@ def _execute(manifest, checkpoints, probe):
         simulation.train()
         return trainer.get_model_params()
 
-    return bench.execute(step, "fedml", checkpoints)
+    return bench.execute(step, "fedml", checkpoints, progress)
 
 
-def run(manifest, checkpoints=None):
-    return _execute(manifest, checkpoints, False)
+def run(manifest, checkpoints=None, progress=None):
+    return _execute(manifest, checkpoints, False, progress)
 
 
 def check_inputs(manifest):

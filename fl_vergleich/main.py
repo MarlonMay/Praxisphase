@@ -18,6 +18,7 @@ from data.mnist import load_mnist
 from training.experiment_central import CExperiment
 from training.experiment_fedavg import FLExperiment
 from util.gpu_metrics import measure_run
+from util.run_results import run_attempt, write_record
 
 
 def main():
@@ -90,12 +91,30 @@ def main():
             else:
                 plotter = FLPlotter()
 
-    def record(label, seed, settings, metrics, manifest=None):
+    def run_and_record(label, seed, settings, execute, manifest=None):
+        path = run_dir / f"{label}-seed{seed}.json"
         record = {"method": label, "seed": seed, "device": str(device), "torch": torch.__version__,
-                  "config": vars(settings), "metrics": metrics}
-        if manifest is not None:
-            record["input_manifest"] = manifest.relative_to(ARTIFACTS).as_posix()
-            if device.type == "cuda":
+                  "config": vars(settings)}
+        if label.startswith("FedAvg-"):
+            record["reference_context"] = [names[framework]] if compare else []
+
+        def measured():
+            nonlocal manifest
+            if label != "Central":
+                if manifest is None:
+                    manifest = prepare_inputs(settings, seed, train_dataset)
+                record["input_manifest"] = manifest.relative_to(ARTIFACTS).as_posix()
+                print(f"Seed {seed} | {label} | {manifest}", flush=True)
+            if label.startswith("Flower-"):
+                record["runtime"] = {"flwr": version("flwr"), "ray": version("ray"),
+                                     "backend": "ray", "concurrent_clients": 1, "torch_threads": 1}
+            elif external and label.startswith(names[framework] + "-"):
+                record["runtime"] = adapter.runtime(manifest)
+            write_record(path, record)
+            return measure_run(device, lambda: execute(manifest, path))
+
+        def verify(metrics):
+            if manifest is not None and device.type == "cuda":
                 plan = json.loads(manifest.read_bytes())
                 counts = json.loads((manifest.parent / plan["files"]["partition"]["path"]).read_bytes())["sample_counts"]
                 batch = plan["batch_size"]
@@ -103,48 +122,41 @@ def main():
                 if metrics["cuda_training_steps"] != expected:
                     raise RuntimeError(f"CUDA measurement captured {metrics['cuda_training_steps']} "
                                        f"optimizer steps, expected {expected}")
-        if label.startswith("Flower-"):
-            record["runtime"] = {"flwr": version("flwr"), "ray": version("ray"),
-                                 "backend": "ray", "concurrent_clients": 1, "torch_threads": 1}
-        elif external and label.startswith(names[framework] + "-"):
-            record["runtime"] = adapter.runtime(manifest)
-        path = run_dir / f"{label}-seed{seed}.json"
-        # A partial write should never appear as a finished result.
-        temp = path.with_suffix(".tmp")
-        temp.write_text(json.dumps(record, indent=2, allow_nan=False), encoding="utf-8")
-        temp.replace(path)
+        metrics = run_attempt(path, record, measured, verify)
         if metrics.get("run_peak_gpu_memory") is not None:
             print(f"{label} | end-to-end {metrics['end_to_end_time']:.3f}s | "
                   f"sampled PyTorch peak {metrics['run_peak_gpu_memory']:.2f} MiB | "
                   f"CUDA optimizer steps {metrics['cuda_training_steps']}", flush=True)
         if plotter is not None:
             plotter.add_run(label, metrics["accuracy"], metrics["loss"], metrics["round_time"], metrics["memory"])
+        return manifest
 
     for seed in configs[0].SEEDS:
         if training and args.framework is None and not args.fedavg_only:
             central = config.get_config(args.profile, split="iid", seeds=configs[0].SEEDS)
             central.ROUNDS = configs[0].ROUNDS
             central.DEVICE, central.PROFILE = str(device), args.profile
-            metrics = measure_run(device, lambda: CExperiment(central, train_dataset, test_dataset, device).run(seed=seed))
-            record("Central", seed, central, metrics)
+            run_and_record("Central", seed, central, lambda _, progress:
+                           CExperiment(central, train_dataset, test_dataset, device).run(seed=seed, progress=progress))
         for settings in configs:
-            manifest = prepare_inputs(settings, seed, train_dataset)
-            print(f"Seed {seed} | {settings.PARTITION_TYPE} | {manifest}", flush=True)
-            if args.check_only:
-                adapter.check_inputs(manifest)
             if not training:
+                manifest = prepare_inputs(settings, seed, train_dataset)
+                print(f"Seed {seed} | {settings.PARTITION_TYPE} | {manifest}", flush=True)
+                if args.check_only:
+                    adapter.check_inputs(manifest)
                 continue
+            manifest = None
             checkpoints = None
             if compare:
                 checkpoints = run_dir / f"checkpoints-{settings.PARTITION_TYPE}-seed{seed}"
                 checkpoints.mkdir()
             if not external or compare:
-                metrics = measure_run(device, lambda: FLExperiment(settings, train_dataset, test_dataset, device).run(
-                    manifest=manifest, checkpoints=checkpoints))
-                record(f"FedAvg-{settings.PARTITION_TYPE}", seed, settings, metrics, manifest)
+                manifest = run_and_record(f"FedAvg-{settings.PARTITION_TYPE}", seed, settings,
+                    lambda plan, progress: FLExperiment(settings, train_dataset, test_dataset, device).run(
+                        manifest=plan, checkpoints=checkpoints, progress=progress))
             if external:
-                metrics = measure_run(device, lambda: adapter.run(manifest, checkpoints))
-                record(f"{names[framework]}-{settings.PARTITION_TYPE}", seed, settings, metrics, manifest)
+                run_and_record(f"{names[framework]}-{settings.PARTITION_TYPE}", seed, settings,
+                               lambda plan, progress: adapter.run(plan, checkpoints, progress=progress), manifest)
             if checkpoints is not None:
                 compare_checkpoints(checkpoints, settings.ROUNDS, framework)
 
