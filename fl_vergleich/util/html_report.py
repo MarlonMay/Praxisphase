@@ -25,7 +25,7 @@ METRICS = {
     "round": ("Plateau-Runde", ""), "elapsed_seconds": ("Zeit bis Plateau", "s"),
     "recovery_round": ("Erneute Verbesserung in Runde", ""),
 }
-STAT_HEADERS = ("Mittelwert", "Standardabweichung", "Beitragende Seeds")
+STAT_HEADERS = ("Mittelwert über Seeds", "Standardabweichung", "Beitragende Seeds")
 CSS = """
 :root{font:16px/1.5 "Source Sans 3","Segoe UI",sans-serif;color:#172e35;background:#f1f5f4}
 *{box-sizing:border-box}body{margin:0}main{max-width:70rem;margin:auto;padding:2rem clamp(1rem,4vw,3rem) 4rem}
@@ -93,14 +93,19 @@ def title(group):
 
 
 def measurements(item, total, paired=False):
+    headers = STAT_HEADERS
+    if total == 1:
+        headers = ("Messwert", *STAT_HEADERS[1:])
+    elif paired:
+        headers = ("Mittlere Differenz über Seed-Paare", "Standardabweichung", "Beitragende Seed-Paare")
     primary = ("test_accuracy", "test_loss", "end_to_end_time", "total_time", "run_peak_gpu_memory")
     rows = [(METRICS[k][0], *stat_cells(k, stat, total, paired)) for k, stat in item["final"].items()
             if k in primary and stat["n"]]
-    content = table(("Messgröße", *STAT_HEADERS), rows)
+    content = table(("Messgröße", *headers), rows)
     gpu = [(METRICS[k][0], *stat_cells(k, stat, total, paired)) for k, stat in item["final"].items()
            if k not in primary and stat["n"]]
     if gpu:
-        content += fold("Weitere GPU-Messwerte", table(("Messgröße", *STAT_HEADERS), gpu))
+        content += fold("Weitere GPU-Messwerte", table(("Messgröße", *headers), gpu))
     if "plateaus" in item:
         rows = []
         for threshold, values in sorted(item["plateaus"].items(), key=lambda entry: float(entry[0])):
@@ -111,12 +116,12 @@ def measurements(item, total, paired=False):
                    "Eine spätere Verbesserung zählt nur, wenn sie beobachtet wurde.</p>"
         if not any(v["reached"] for v in item["plateaus"].values()):
             content += f"<p>Bis Runde {len(item['rounds'])} hat kein Seed eine der Plateauschwellen erreicht.</p>"
-        content += table(("Schwelle", "Messgröße", *STAT_HEADERS), rows)
+        content += table(("Schwelle", "Messgröße", *headers), rows)
     histories = []
     for metric in ROUND:
         if any(r[metric]["n"] for r in item["rounds"]):
             rows = [(r["round"], *stat_cells(metric, r[metric], total, paired)) for r in item["rounds"]]
-            histories.append(fold(METRICS[metric][0], table(("Runde", *STAT_HEADERS), rows)))
+            histories.append(fold(METRICS[metric][0], table(("Runde", *headers), rows)))
     return content + fold("Rundenverlauf", "".join(histories))
 
 
@@ -142,16 +147,22 @@ def issue_list(issues, runs):
     return fold(f"Fehlversuche und Hinweise ({len(entries)})", "<ul>" + "".join(entries) + "</ul>")
 
 
-def render(report, example=None):
+def render(report, example=None, *, run_title=None):
     benchmark = get_config("benchmark")
     headline = "Einzelbeispiel · MNIST" if example else "Frameworkvergleich · MNIST"
+    pilot = bool(run_title) and any(g["group"]["config"].get("PROFILE") == "pilot" for g in report["groups"])
+    if pilot:
+        headline = "Pilotbericht · MNIST"
     intro = ("Ein gespeicherter Lauf zeigt den Aufbau des Berichts. Bei einem Seed bleibt die "
              "Standardabweichung offen." if example else
              f"Finale Ergebnisse erfordern {len(benchmark.SEEDS)} gültige Seeds mit jeweils {benchmark.ROUNDS} Runden. "
              "Die Standardabweichung beschreibt die Streuung zwischen den Seeds (ddof = 1).")
+    if pilot:
+        intro = "Die Pilotstatistik umfasst die vollständig abgeschlossenen Seeds dieses Aufrufs (Stichproben-SD, ddof = 1)."
+    subtitle = f"<p>{h(run_title)}</p>" if run_title else ""
     parts = [MARKER, f'<html lang="de"><head><meta charset="utf-8"><meta name="viewport" '
-             f'content="width=device-width, initial-scale=1"><title>{headline}</title><style>{CSS}</style></head>'
-             f'<body><main><header><h1>{headline}</h1><p>{intro}</p></header>']
+             f'content="width=device-width, initial-scale=1"><title>{h(run_title or headline)}</title><style>{CSS}</style></head>'
+             f'<body><main><header><h1>{headline}</h1>{subtitle}<p>{intro}</p></header>']
     groups = [example] if example else report["groups"]
     raw = {r["source"]: r["record"] for r in report["raw_runs"]}
     if not example:
@@ -159,14 +170,18 @@ def render(report, example=None):
         overview = [(title(g["group"]), statuses[g["status"]], f"{g['n_valid']} von {len(benchmark.SEEDS)}",
                      ", ".join(map(str, g["missing_seeds"])) or "—")
                     for g in groups if g["status"] != "diagnostic"]
-        parts.append("<section><h2>Benchmarkübersicht</h2>")
-        if overview:
+        parts.append("<section><h2>" + ("Pilotübersicht" if pilot else "Benchmarkübersicht") + "</h2>")
+        if pilot:
+            rows = [(title(g["group"]), "Vollständig" if "final" in g else "Offen", g["n_valid"],
+                     ", ".join(map(str, g["missing_seeds"])) or "—") for g in groups]
+            parts.append(table(("Konfiguration", "Status", "Gültige Seeds", "Fehlende Seeds"), rows))
+        elif overview:
             parts.append(table(("Konfiguration", "Status", "Gültige Seeds", "Fehlende Seeds"), overview))
         else:
             parts.append("<p>Die Auswahl enthält noch keine Läufe für den Hauptbenchmark.</p>")
         diagnostics = [(title(g["group"]), g["group"]["config"]["ROUNDS"], g["n_valid"]) for g in groups
                        if g["status"] == "diagnostic"]
-        if diagnostics:
+        if diagnostics and not pilot:
             parts.append(fold("Diagnoseläufe", table(("Konfiguration", "Runden", "Gültige Seeds"), diagnostics)))
         if report["issues"]:
             parts.append(issue_list(report["issues"], raw))

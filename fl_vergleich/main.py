@@ -5,8 +5,6 @@ import argparse
 import os
 import sys
 import json
-from pathlib import Path
-from tempfile import mkdtemp
 from importlib import import_module
 from importlib.metadata import version
 
@@ -18,7 +16,7 @@ from data.mnist import load_mnist
 from training.experiment_central import CExperiment
 from training.experiment_fedavg import FLExperiment
 from util.gpu_metrics import measure_run
-from util.run_results import run_attempt, write_record
+from util.run_results import create_run_directory, run_attempt, write_record
 
 
 def main():
@@ -37,7 +35,7 @@ def main():
     methods.add_argument("--fedavg-only", action="store_true", help="Skip the centralized baseline.")
     parser.add_argument("--rounds", type=int, help="Override the profile's round count for a short pilot.")
     parser.add_argument("--compare-reference", action="store_true", help="Also run the reference and compare round checkpoints.")
-    parser.add_argument("--no-plots", action="store_true", help="Save run results without opening plots.")
+    parser.add_argument("--no-plots", action="store_true", help="Save plot PNGs without opening plot windows.")
     args = parser.parse_args()
     framework = "flower" if args.framework == "compare" else args.framework
     names = {"flower": "Flower", "fedml": "FedML", "openfl": "OpenFL", "fate": "FATE"}
@@ -72,23 +70,11 @@ def main():
         train_dataset, test_dataset = adapter.datasets()
     else:
         train_dataset, test_dataset = load_mnist()
-    plotter = None
     training = not (args.prepare_only or args.check_only)
     if training:
         device = torch.device(configs[0].DEVICE if torch.cuda.is_available() else "cpu")
-        results_root = ARTIFACTS / "results"
-        results_root.mkdir(parents=True, exist_ok=True)
-        run_dir = Path(mkdtemp(prefix=args.profile + "-", dir=results_root))
+        run_dir = create_run_directory(ARTIFACTS / "results", args.profile)
         print(f"Saving results in {run_dir}", flush=True)
-        if not args.no_plots:
-            try:
-                from util.plotter import FLPlotter
-            except ModuleNotFoundError as exc:
-                if exc.name != "matplotlib":
-                    raise
-                print("Matplotlib is unavailable. Metrics will be saved as JSON.")
-            else:
-                plotter = FLPlotter()
 
     def run_and_record(label, seed, settings, execute, manifest=None):
         path = run_dir / f"{label}-seed{seed}.json"
@@ -126,50 +112,56 @@ def main():
             print(f"{label} | end-to-end {metrics['end_to_end_time']:.3f}s | "
                   f"sampled PyTorch peak {metrics['run_peak_gpu_memory']:.2f} MiB | "
                   f"CUDA optimizer steps {metrics['cuda_training_steps']}", flush=True)
-        if plotter is not None:
-            plotter.add_run(label, metrics["accuracy"], metrics["loss"], metrics["round_time"], metrics["memory"])
         return manifest
 
-    for seed in configs[0].SEEDS:
-        if training and args.framework is None and not args.fedavg_only:
-            central = config.get_config(args.profile, split="iid", seeds=configs[0].SEEDS)
-            central.ROUNDS = configs[0].ROUNDS
-            central.DEVICE, central.PROFILE = str(device), args.profile
-            run_and_record("Central", seed, central, lambda _, progress:
-                           CExperiment(central, train_dataset, test_dataset, device).run(seed=seed, progress=progress))
-        for settings in configs:
-            if not training:
-                manifest = prepare_inputs(settings, seed, train_dataset)
-                print(f"Seed {seed} | {settings.PARTITION_TYPE} | {manifest}", flush=True)
-                if args.check_only:
-                    adapter.check_inputs(manifest)
-                continue
-            manifest = None
-            checkpoints = None
-            if compare:
-                checkpoints = run_dir / f"checkpoints-{settings.PARTITION_TYPE}-seed{seed}"
-                checkpoints.mkdir()
-            if not external or compare:
-                manifest = run_and_record(f"FedAvg-{settings.PARTITION_TYPE}", seed, settings,
-                    lambda plan, progress: FLExperiment(settings, train_dataset, test_dataset, device).run(
-                        manifest=plan, checkpoints=checkpoints, progress=progress))
-            if external:
-                run_and_record(f"{names[framework]}-{settings.PARTITION_TYPE}", seed, settings,
-                               lambda plan, progress: adapter.run(plan, checkpoints, progress=progress), manifest)
-            if checkpoints is not None:
-                compare_checkpoints(checkpoints, settings.ROUNDS, framework)
+    try:
+        for seed in configs[0].SEEDS:
+            if training and args.framework is None and not args.fedavg_only:
+                central = config.get_config(args.profile, split="iid", seeds=configs[0].SEEDS)
+                central.ROUNDS = configs[0].ROUNDS
+                central.DEVICE, central.PROFILE = str(device), args.profile
+                run_and_record("Central", seed, central, lambda _, progress:
+                               CExperiment(central, train_dataset, test_dataset, device).run(seed=seed, progress=progress))
+            for settings in configs:
+                if not training:
+                    manifest = prepare_inputs(settings, seed, train_dataset)
+                    print(f"Seed {seed} | {settings.PARTITION_TYPE} | {manifest}", flush=True)
+                    if args.check_only:
+                        adapter.check_inputs(manifest)
+                    continue
+                manifest = None
+                checkpoints = None
+                if compare:
+                    checkpoints = run_dir / f"checkpoints-{settings.PARTITION_TYPE}-seed{seed}"
+                    checkpoints.mkdir()
+                if not external or compare:
+                    manifest = run_and_record(f"FedAvg-{settings.PARTITION_TYPE}", seed, settings,
+                        lambda plan, progress: FLExperiment(settings, train_dataset, test_dataset, device).run(
+                            manifest=plan, checkpoints=checkpoints, progress=progress))
+                if external:
+                    run_and_record(f"{names[framework]}-{settings.PARTITION_TYPE}", seed, settings,
+                                   lambda plan, progress: adapter.run(plan, checkpoints, progress=progress), manifest)
+                if checkpoints is not None:
+                    compare_checkpoints(checkpoints, settings.ROUNDS, framework)
 
-    if training:
-        (run_dir / "invocation.json").write_text(json.dumps({
-            "elapsed_seconds": perf_counter() - PROCESS_START,
-            "scope": "benchmark Python module entry through persisted run results, before plots",
-            "arguments": sys.argv[1:],
-        }, indent=2), encoding="utf-8")
-    if plotter is not None:
-        plotter.plot_accuracy()
-        plotter.plot_loss()
-        plotter.plot_training_time()
-        plotter.plot_memory_usage()
+        if training:
+            (run_dir / "invocation.json").write_text(json.dumps({
+                "elapsed_seconds": perf_counter() - PROCESS_START,
+                "scope": "benchmark Python module entry through persisted run results, before plots",
+                "arguments": sys.argv[1:],
+            }, indent=2), encoding="utf-8")
+    finally:
+        if training:
+            training_error = sys.exc_info()[1]
+            try:
+                from util.export_results import write_run_html
+                print(f"HTML: {write_run_html(run_dir)}", flush=True)
+                from util.plotter import export_run_plots
+                export_run_plots(run_dir, show=not args.no_plots and training_error is None)
+            except Exception as report_error:
+                if training_error is None:
+                    raise
+                print(f"Could not finish run report: {report_error}", file=sys.stderr, flush=True)
 
 
 def compare_checkpoints(directory, rounds, framework="flower"):

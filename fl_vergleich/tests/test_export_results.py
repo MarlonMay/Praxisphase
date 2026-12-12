@@ -1,4 +1,5 @@
 import json
+from datetime import datetime
 from math import sqrt
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -8,10 +9,18 @@ from unittest.mock import patch
 from config import get_config
 from util.export_results import build_report, main as export_main
 from util.html_report import render
-from util.run_results import run_attempt, save_round, validate_metrics, write_record
+from util.run_results import create_run_directory, run_attempt, save_round, validate_metrics, write_record
 
 
 class ExportTests(unittest.TestCase):
+    def test_run_directory_order_and_collision(self):
+        with patch("util.run_results.datetime") as clock:
+            clock.now.return_value = datetime(2026, 12, 14, 17, 8)
+            first = create_run_directory(self.root, "pilot")
+            second = create_run_directory(self.root, "pilot")
+        self.assertEqual(first.name, "pilot-17-08-14-12-2026")
+        self.assertEqual(second.name, "pilot-17-08-14-12-2026-2")
+
     def setUp(self):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -60,6 +69,7 @@ class ExportTests(unittest.TestCase):
         # Five paired differences [1,2,3,4,5]: sum of squared deviations = 10.
         self.assertEqual(pair["rounds"][19]["round_time"], {"mean": 3, "sd": sqrt(10 / 4), "n": 5})
         page = render(result)
+        self.assertIn('<th scope="col">Runde</th><th scope="col">Mittelwert über Seeds</th>', page)
         self.assertIn("Gepaarter Vergleich", page)
         self.assertIn("<td>20</td><td>3 s</td><td>1,581 s</td><td>5 von 5</td>", page)
         self.assertIn("<td>1 %</td><td>Zeit bis Plateau</td><td>42,5 s</td><td>0,707 s</td><td>2 von 5</td>", page)
@@ -78,6 +88,7 @@ class ExportTests(unittest.TestCase):
         with patch("sys.argv", ["export", str(source), "--example-html", str(example)]):
             export_main()
         page = example.read_text(encoding="utf-8")
+        self.assertIn('<th scope="col">Runde</th><th scope="col">Messwert</th>', page)
         self.assertIn("Einzelbeispiel", page)
         self.assertIn("<td>Finale Testgenauigkeit</td><td>80 %</td><td>—</td><td>1 von 1</td>", page)
         self.assertIn("<td>1 %</td><td>Plateau-Runde</td><td>—</td><td>—</td><td>0 von 1</td>", page)
@@ -187,6 +198,29 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(failed["metrics"]["test_accuracy"], 0.8)
         group, = build_report([self.root])["groups"]
         self.assertEqual(group["n_valid"], 0)
+        html, = attempt.parent.glob("*.html")
+        self.assertIn("Fehlgeschlagen", html.read_text(encoding="utf-8"))
+
+    def test_pilot_writes_timestamped_html_for_requested_seeds_without_plots(self):
+        import main
+
+        args = ["main", "--profile", "pilot", "--framework", "fedavg", "--device", "cpu",
+                "--seeds", "42", "91", "--rounds", "20", "--no-plots"]
+        metrics = self.fixture("FedAvg", 42)["metrics"]
+        with patch("sys.argv", args), patch.dict("os.environ"), patch.object(main, "ARTIFACTS", self.root), \
+                patch.object(main, "load_mnist", return_value=(None, None)), \
+                patch.object(main, "prepare_inputs", return_value=self.root / "fixture.json"), \
+                patch.object(main.FLExperiment, "run", return_value=metrics):
+            main.main()
+        html, = self.root.rglob("*.html")
+        for suffix in ("accuracy", "loss", "round_time", "peak_ram"):
+            self.assertTrue((html.parent / f"plot_{suffix}.png").read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))
+        self.assertRegex(html.name, r"^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}Z_pilot_FedAvg_cpu_iid_")
+        self.assertIn("20r_2ep_batch32_lr0.001_seeds-42-91", html.name)
+        page = html.read_text(encoding="utf-8")
+        self.assertIn("<title>Pilot · FedAvg · CPU · iid", page)
+        self.assertIn("Seeds 42, 91", page)
+        self.assertIn("<td>Finale Testgenauigkeit</td><td>80 %</td><td>0 Prozentpunkte</td><td>2 von 2</td>", page)
 
 
 if __name__ == "__main__":

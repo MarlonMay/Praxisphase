@@ -1,6 +1,24 @@
 """Persistence and completeness rules shared by the runner and offline export."""
 import json
 import math
+from datetime import datetime
+from itertools import count
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+
+def create_run_directory(root, profile):
+    try:
+        start = datetime.now(ZoneInfo("Europe/Berlin"))
+    except ZoneInfoNotFoundError:  # Windows installations without an IANA database
+        start = datetime.now().astimezone()
+    name = f"{profile}-{start:%H-%M-%d-%m-%Y}"
+    for attempt in count(1):
+        directory = root / (name if attempt == 1 else f"{name}-{attempt}")
+        try:
+            directory.mkdir(parents=True)
+        except FileExistsError:
+            continue
+        return directory
 
 
 ROUND = ("accuracy", "loss", "round_time", "train_time", "aggregation_time",

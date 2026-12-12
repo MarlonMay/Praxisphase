@@ -2,6 +2,7 @@
 
 import argparse
 from collections import defaultdict
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 from statistics import mean, stdev
@@ -122,7 +123,7 @@ def summarize_plateaus(config, eligible, runs):
     return result
 
 
-def build_report(sources):
+def build_report(sources, *, run_details=False):
     runs, issues, failed_dirs = load_results(sources)
     grouped = defaultdict(lambda: defaultdict(list))
     available, group_ids = {}, {}
@@ -177,13 +178,17 @@ def build_report(sources):
     for group, by_seed in grouped.items():
         descriptor = json.loads(group)
         config = descriptor["config"]
+        pilot = run_details and config.get("PROFILE") == "pilot"
+        requested = expected
+        if pilot:
+            requested = {seed for paths in by_seed.values() for p in paths for seed in runs[p]["config"]["SEEDS"]}
         selected = []
         for seed, paths in sorted(by_seed.items()):
             valid = [path for path in paths if path in available]
             manifests = {runs[p]["input_manifest"] for p in paths if runs[p].get("input_manifest")}
             if len(manifests) > 1:
                 issues.append({"reason": "conflicting_inputs", "seed": seed, "sources": list(map(str, paths))})
-            elif len(valid) == 1 and seed in expected:
+            elif len(valid) == 1 and seed in requested:
                 selected.extend(valid)
             elif len(valid) > 1:
                 issues.append({"reason": "duplicate_seed", "seed": seed, "sources": list(map(str, paths))})
@@ -192,9 +197,10 @@ def build_report(sources):
         if config.get("PROFILE") != "benchmark" or config["ROUNDS"] != benchmark.ROUNDS:
             status = "diagnostic"
         item = {"group": descriptor, "status": status, "sources": list(map(str, selected)),
-                "seeds": seeds, "n_valid": len(seeds), "missing_seeds": sorted(expected - set(seeds))}
+                "seeds": seeds, "n_valid": len(seeds), "missing_seeds": sorted(requested - set(seeds))}
         if status == "complete":
             eligible.extend(selected)
+        if status == "complete" or (pilot and set(seeds) == requested):
             item.update(summarize([available[p] for p in selected], config["ROUNDS"]))
             item["plateaus"] = summarize_plateaus(config, selected, runs)
         groups.append(item)
@@ -262,6 +268,40 @@ def write_export(path, content):
         temp.replace(path)
     finally:
         temp.unlink(missing_ok=True)
+
+
+def write_run_html(directory):
+    """Write one report next to the raw records, dated at the last saved result."""
+    report = build_report([directory], run_details=True)
+    records = [row["record"] for row in report["raw_runs"]]
+    latest = max((p.stat().st_mtime for p in directory.glob("*.json")), default=directory.stat().st_mtime)
+    stamp = datetime.fromtimestamp(latest, timezone.utc)
+    parameters = [directory.name.split("-")[0]]
+    labels = parameters
+    if records:
+        cfg = records[0]["config"]
+        methods = sorted({r["method"].split("-")[0] for r in records})
+        splits = sorted({r["config"]["PARTITION_TYPE"] for r in records})
+        split = "-".join(splits)
+        if "dirichlet" in splits:
+            alpha = next(r["config"]["DIRICHLET_ALPHA"] for r in records if r["config"]["PARTITION_TYPE"] == "dirichlet")
+            split += f"-alpha{alpha:g}"
+        seeds = "-".join(map(str, cfg["SEEDS"]))
+        parameters = [cfg["PROFILE"], "+".join(methods), records[0]["device"], split,
+                      f"{cfg['NUM_CLIENTS']}clients", f"{cfg['ROUNDS']}r", f"{cfg['LOCAL_EPOCHS']}ep",
+                      f"batch{cfg['BATCH_SIZE']}", f"lr{cfg['LEARNING_RATE']:g}", f"seeds-{seeds}"]
+        labels = [cfg["PROFILE"].capitalize(), " + ".join(methods), records[0]["device"].upper(), split,
+                  f"{cfg['NUM_CLIENTS']} Clients", f"{cfg['ROUNDS']} Runden", f"{cfg['LOCAL_EPOCHS']} lokale Epochen",
+                  f"Batchgröße {cfg['BATCH_SIZE']}", f"Lernrate {cfg['LEARNING_RATE']:g}",
+                  "Seeds " + ", ".join(map(str, cfg["SEEDS"]))]
+    heading = " · ".join(labels + [stamp.strftime("%Y-%m-%d %H:%M:%S UTC")])
+    # Keep arbitrarily long seed lists in the page title and within filesystem limits on disk.
+    if records and len(parameters[-1]) > 50:
+        parameters[-1] = f"{len(cfg['SEEDS'])}seeds"
+    filename = "_".join([stamp.strftime("%Y-%m-%d_%H-%M-%SZ"), *parameters]) + ".html"
+    path = directory / filename
+    write_export(path, html_report.render(report, run_title=heading))
+    return path
 
 
 def example_group(report):
