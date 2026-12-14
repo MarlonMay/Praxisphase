@@ -1,0 +1,25 @@
+{
+  "elapsed_seconds": 4853.631686353998,
+  "scope": "benchmark Python module entry through persisted run results, before plots",
+  "arguments": [
+    "--framework",
+    "fate",
+    "--profile",
+    "benchmark",
+    "--device",
+    "cuda",
+    "--split",
+    "both",
+    "--alpha",
+    "0.5",
+    "--seeds",
+    "42",
+    "43",
+    "44",
+    "45",
+    "46",
+    "--rounds",
+    "20",
+    "--no-plots"
+  ]
+}
