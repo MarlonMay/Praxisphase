@@ -9,3 +9,4 @@ data/MNIST/
 # Framework virtual environments
 .venv-*/
 /artifacts/
+/docs/frameworks/
