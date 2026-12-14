@@ -10,3 +10,4 @@ data/MNIST/
 .venv-*/
 /artifacts/
 /docs/frameworks/
+/docs/pruefprotokolle/
